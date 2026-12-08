@@ -109,6 +109,12 @@ ul.auto li { margin: 4px 0; } ul.auto li.annullato { color: #888; text-decoratio
 .sotto { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; } .sotto button.on { background: #1f4e79; color: #fff; border-color: #1f4e79; }
 .scelte { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 12px; max-height: 320px; overflow: auto; margin: 8px 0; }
 .scelte label { font-size: 13px; } #cercaPar { width: 100%; max-width: 360px; margin-top: 6px; font: inherit; padding: 5px 7px; border: 1px solid #b8c2cf; border-radius: 6px; }
+.prim-file { display: inline-block; background: #2e75b6; color: #fff; padding: 9px 16px; border-radius: 6px; cursor: pointer; margin: 4px 8px 8px 0; }
+.prim-file input { display: none; }
+.tabFoto input.v { width: 3.4em; padding: 3px 4px; font: inherit; border: 1px solid #b8c2cf; border-radius: 4px; text-align: right; }
+.tabFoto tr.dubbio td { background: #fff7e6; } .vistaModulo { max-width: 100%; margin: 6px 0; border: 1px solid var(--bordo); }
+.tabFoto tr.statoFoto td { border-top: 0; padding-top: 0; white-space: normal; }
+.testoStato { position: sticky; left: 4px; max-width: min(640px, calc(100vw - 70px)); }
 </style>
 </head>
 <body>
@@ -1770,7 +1776,7 @@ function inserimento(el){
   const blocco = ([k, col, nome]) => { const pieno = CAMPI.some(([, , , , db]) => v(db + ' ' + col) !== '');
     return `<details class="momento" ${k === ora || pieno ? 'open' : ''}><summary>${nome}${pieno ? ' <span class="cap">(già inserito)</span>' : ''}</summary>
     <div class="griglia">${CAMPI.map(([c, et, mn, mx, db]) => `<label>${et}<input type="number" inputmode="numeric" pattern="[0-9]*" name="${c}_${k}" min="${mn}" max="${mx}" step="1" value="${v(db + ' ' + col)}"></label>`).join('')}</div></details>`; };
-  el.innerHTML = `<h2>Inserimento / modifica di un giorno</h2>
+  el.innerHTML = riquadroModulo() + `<h2>Inserimento / modifica di un giorno</h2>
   <p class="cap">Se il giorno esiste i campi si riempiono con i valori salvati. Gli zeri o i campi vuoti non vengono salvati; le medie si calcolano come nell'app Streamlit.</p>
   <form id="fg" class="box form inserisci">
     <div class="griglia"><label>Data<input type="date" name="data" value="${S.dataIns}" required></label>
@@ -1785,6 +1791,7 @@ function inserimento(el){
   ${S.g.slice(-15).reverse().map(r => `<tr><td>${C.ddmm(r.t, TELEFONO() ? 0 : 4)}</td><td class="n">${f(r['Peso [kg]'])}</td><td class="n">${f(r['Media sistolica'])}</td>
     <td class="n">${f(r['Media diastolica'])}</td><td class="n">${f(r['O2 minima'], 0)}</td><td class="n sotel">${f(r['Diuresi [ml]'], 0)}</td><td class="sotel">${esc(r.Note || '')}</td>
     <td class="az"><button data-mod="${r.Data}" title="Modifica">✎</button><button data-del="${r.Data}" class="ko" title="Elimina">✕</button></td></tr>`).join('')}</table></div>`;
+  collegaModulo(el);
   const fm = $('#fg');
   fm.data.onchange = () => { if (fm.data.value){ S.dataIns = fm.data.value; disegna(); } };
   fm.onsubmit = e => { e.preventDefault();
@@ -2687,6 +2694,674 @@ function esManuale(c, es){
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [data, par, val, v, fm.um.value, fm.rif.value, mn, mx, E.fuoriIntervallo(v, mn, mx), null, null, 'Manuale', null,
         fm.nota.value || null, new Date().toISOString().slice(0, 19)]);
     }, `Aggiunto ${par} = ${val} del ${C.ddmm(C.tGiorno(data))}.`);
+  };
+}
+</script>
+<script>const MK = (() => {
+/* Riconoscimento delle cifre scritte a mano (come prototipo_lettura/allinea.py dell'app Streamlit):
+ * descrittore HOG identico a cv2.HOGDescriptor((28,28),(14,14),(7,7),(7,7),9) (con la correzione gamma, radice quadrata) e rete con uno strato nascosto
+ * (modello_lettura.npz: W1, b1, W, b2, mu, sd). Verificato con verifica/confronta_cifre.mjs contro OpenCV. */
+
+const NB = 9, CELL = 7, BLOCCO = 14, PASSO = 7, LATO = 28;
+// pesi del blocco (HOGCache::init): gaussiana con sigma = (14+14)/8 e ripartizione bilineare sulle 4 celle
+const PESI = (() => {
+  const sigma = (BLOCCO + BLOCCO) / 8, scala = 1 / (sigma * sigma * 2), out = [];
+  for (let i = 0; i < BLOCCO; i++) for (let j = 0; j < BLOCCO; j++){
+    const di = i - BLOCCO * 0.5, dj = j - BLOCCO * 0.5, g = Math.exp(-(di * di * scala + dj * dj * scala));
+    let cx = (j + 0.5) / CELL - 0.5, cy = (i + 0.5) / CELL - 0.5;
+    let x0 = Math.floor(cx), y0 = Math.floor(cy), x1 = x0 + 1, y1 = y0 + 1; cx -= x0; cy -= y0;
+    const nc = BLOCCO / CELL, inX = k => k >= 0 && k < nc, cel = [];
+    const cellOfs = (x, y) => (x * nc + y) * NB;            // celle in ordine per colonne (x fuori)
+    if (inX(x0) && inX(x1)){
+      if (inX(y0) && inX(y1)) cel.push([cellOfs(x0, y0), (1 - cx) * (1 - cy)], [cellOfs(x1, y0), cx * (1 - cy)], [cellOfs(x0, y1), (1 - cx) * cy], [cellOfs(x1, y1), cx * cy]);
+      else { if (inX(y0)){ y1 = y0; cy = 1 - cy; } cel.push([cellOfs(x0, y1), (1 - cx) * cy], [cellOfs(x1, y1), cx * cy]); }
+    } else {
+      if (inX(x0)){ x1 = x0; cx = 1 - cx; }
+      if (inX(y0) && inX(y1)) cel.push([cellOfs(x1, y0), cx * (1 - cy)], [cellOfs(x1, y1), cx * cy]);
+      else { if (inX(y0)){ y1 = y0; cy = 1 - cy; } cel.push([cellOfs(x1, y1), cx * cy]); }
+    }
+    out.push({ g, cel });
+  }
+  return out;
+})();
+/** HOG di un'immagine 28x28 (Uint8Array riga per riga) -> Float32Array(324) */
+function hog(img){
+  const n = LATO, q0 = new Int8Array(n * n), q1 = new Int8Array(n * n), m0 = new Float32Array(n * n), m1 = new Float32Array(n * n);
+  img = Float32Array.from(img, v => Math.sqrt(v));        // gammaCorrection (vero di default in cv2.HOGDescriptor)
+  const rif = (k, max) => (k < 0 ? -k : k >= max ? 2 * max - k - 2 : k);   // BORDER_REFLECT_101
+  const ascala = NB / Math.PI;
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++){
+    const dx = img[y * n + rif(x + 1, n)] - img[y * n + rif(x - 1, n)], dy = img[rif(y + 1, n) * n + x] - img[rif(y - 1, n) * n + x];
+    const mag = Math.sqrt(dx * dx + dy * dy);
+    let ang = Math.atan2(dy, dx); if (ang < 0) ang += 2 * Math.PI;
+    let a = ang * ascala - 0.5, h = Math.floor(a); a -= h;
+    const k = y * n + x;
+    m0[k] = mag * (1 - a); m1[k] = mag * a;
+    if (h < 0) h += NB; else if (h >= NB) h -= NB;
+    q0[k] = h; q1[k] = h + 1 < NB ? h + 1 : 0;
+  }
+  const nb = (n - BLOCCO) / PASSO + 1, out = new Float32Array(nb * nb * 4 * NB);
+  let o = 0;
+  for (let bx = 0; bx < nb; bx++) for (let by = 0; by < nb; by++){       // blocchi in ordine per colonne
+    const hist = new Float32Array(4 * NB);
+    for (let i = 0; i < BLOCCO; i++) for (let j = 0; j < BLOCCO; j++){
+      const k = (by * PASSO + i) * n + bx * PASSO + j, p = PESI[i * BLOCCO + j];
+      for (const [ofs, w] of p.cel){ hist[ofs + q0[k]] += m0[k] * w * p.g; hist[ofs + q1[k]] += m1[k] * w * p.g; }
+    }
+    // L2-Hys
+    let s = 0; for (const v of hist) s += v * v;
+    let sc = 1 / (Math.sqrt(s) + hist.length * 0.1); s = 0;
+    for (let t = 0; t < hist.length; t++){ hist[t] = Math.min(hist[t] * sc, 0.2); s += hist[t] * hist[t]; }
+    sc = 1 / (Math.sqrt(s) + 1e-3);
+    for (let t = 0; t < hist.length; t++) out[o++] = hist[t] * sc;
+  }
+  return out;
+}
+/** probabilità delle 10 cifre (Rete.proba / Softmax.proba) */
+function proba(mod, img28){
+  const f = hog(img28), d = f.length;
+  const x = new Float32Array(d); for (let i = 0; i < d; i++) x[i] = (f[i] - mod.mu[i]) / mod.sd[i];
+  let z;
+  if (mod.W1){
+    const nh = mod.b1.length, h = new Float32Array(nh);
+    for (let j = 0; j < nh; j++){ let s = mod.b1[j]; for (let i = 0; i < d; i++) s += x[i] * mod.W1[i * nh + j]; h[j] = s > 0 ? s : 0; }
+    z = new Float64Array(10); for (let c = 0; c < 10; c++){ let s = mod.b2[c]; for (let j = 0; j < nh; j++) s += h[j] * mod.W[j * 10 + c]; z[c] = s; }
+  } else {   // softmax semplice: W (d+1) x 10 con la riga del termine noto in fondo
+    z = new Float64Array(10); for (let c = 0; c < 10; c++){ let s = mod.W[d * 10 + c]; for (let i = 0; i < d; i++) s += x[i] * mod.W[i * 10 + c]; z[c] = s; }
+  }
+  const m = Math.max(...z); let t = 0; const p = z.map(v => { const e = Math.exp(v - m); t += e; return e; });
+  return Array.from(p, v => v / t);
+}
+
+/* ---------- modello dal file .npz (zip di .npy, come lo salva numpy) ---------- */
+async function inflate(dati){
+  const ds = new DecompressionStream('deflate-raw'), w = ds.writable.getWriter(); w.write(dati); w.close();
+  return new Uint8Array(await new Response(ds.readable).arrayBuffer());
+}
+function npy(b){
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), hl = b[6] === 1 ? dv.getUint16(8, true) : dv.getUint32(8, true), ini = b[6] === 1 ? 10 : 12;
+  const testa = new TextDecoder().decode(b.subarray(ini, ini + hl));
+  const tipo = /'descr':\s*'([^']+)'/.exec(testa)[1], forma = /'shape':\s*\(([^)]*)\)/.exec(testa)[1].split(',').map(s => s.trim()).filter(Boolean).map(Number);
+  const dati = b.slice(ini + hl);
+  if (tipo === '<f4') return { forma, v: new Float32Array(dati.buffer) };
+  if (tipo === '<f8') return { forma, v: new Float64Array(dati.buffer) };
+  if (/^<U(\d+)$/.test(tipo)){ const u = new Uint32Array(dati.buffer); return { forma, v: String.fromCodePoint(...[...u].filter(c => c)) }; }
+  throw new Error('tipo npy non previsto: ' + tipo);
+}
+async function caricaNpz(bytes){
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), out = {};
+  let p = 0;
+  while (p + 30 <= bytes.length && dv.getUint32(p, true) === 0x04034b50){
+    const metodo = dv.getUint16(p + 8, true), nl = dv.getUint16(p + 26, true), el = dv.getUint16(p + 28, true);
+    let comp = dv.getUint32(p + 18, true);
+    if (comp === 0xFFFFFFFF){        // zip64 (numpy lo usa): dimensioni vere nel campo extra 0x0001
+      for (let e = p + 30 + nl; e < p + 30 + nl + el;){ const id = dv.getUint16(e, true), sz = dv.getUint16(e + 2, true);
+        if (id === 1){ comp = Number(dv.getBigUint64(e + 12, true)); break; } e += 4 + sz; }
+    }
+    const nome = new TextDecoder().decode(bytes.subarray(p + 30, p + 30 + nl)), ini = p + 30 + nl + el;
+    let dati = bytes.subarray(ini, ini + comp);
+    if (metodo === 8) dati = await inflate(dati);
+    out[nome.replace(/\.npy$/, '')] = npy(dati).v;
+    p = ini + comp;
+  }
+  if (!out.mu || !out.W) throw new Error('modello delle cifre non valido');
+  return out;
+}
+
+return { hog, proba, caricaNpz };
+})();</script>
+<script>const MF = (() => {
+/* Lettura del MODULO STAMPATO da una foto: porting di lettura_modulo.py + modulo_misure.py (geometria) +
+ * lettura_auto.tabella_letture dell'app Streamlit, con opencv.js (cv) e js/cifre.js (K).
+ * Passi: segni ArUco -> pagina raddrizzata a 10 px/mm; QR -> primo giorno; griglia delle caselle adattata alle linee
+ * azzurre; inchiostro per casella; cifre con la rete; per ogni campo la combinazione più probabile (valori possibili e
+ * abituali). Verificato con verifica/confronta_modulo.mjs contro Python sulla stessa foto. */
+const K = MK;
+
+/* ---------- geometria del modulo (modulo_misure.py, millimetri) ---------- */
+const MM = (() => {
+  const PAGINA = [210, 297], MARGINE = 7, SEGNO = 12, QR_LATO = 18, GIORNI = 28, CASELLA = [6.5, 7], RIGA = 7.9, STACCO = 2.2;
+  const TAB_X0 = MARGINE, TAB_X1 = PAGINA[0] - MARGINE, TAB_Y0 = 37, INTEST = 10, SLOT = ['matt', 'sera'], SPAZIO = 1.8;
+  const W3 = 3 * CASELLA[0], WO2 = 3.6 + CASELLA[0];
+  const COLONNE = [['giorno', 15], ['peso', 2 * CASELLA[0] + 2.6 + CASELLA[0] + 2 * SPAZIO]];
+  for (const s of SLOT) COLONNE.push([`max_${s}`, W3 + SPAZIO], [`min_${s}`, W3 + SPAZIO], [`bpm_${s}`, W3 + SPAZIO], [`o2_${s}`, WO2 + 2 * SPAZIO]);
+  const LARGO = COLONNE.reduce((a, c) => a + c[1], 0), X_INIZIO = TAB_X0 + (TAB_X1 - TAB_X0 - LARGO) / 2;
+  const xColonna = k => { let x = X_INIZIO; for (const [c, w] of COLONNE){ if (c === k) return [x, w]; x += w; } throw new Error(k); };
+  const yRiga = g => TAB_Y0 + INTEST + g * RIGA + Math.floor(g / 7) * STACCO;
+  function caselle(g, slot){
+    const [w, h] = CASELLA, y = yRiga(g) + (RIGA - h) / 2, out = {};
+    for (const c of ['max', 'min', 'bpm']){ const [x0] = xColonna(`${c}_${slot}`); out[c] = [0, 1, 2].map(i => [x0 + i * w, y, w, h]); }
+    const [xo] = xColonna(`o2_${slot}`); out.o2 = [[xo + SPAZIO + 3.6, y, w, h]];
+    if (slot === 'matt'){ const [x0] = xColonna('peso'), xs = x0 + SPAZIO; out.peso = [[xs, y, w, h], [xs + w, y, w, h], [xs + 2 * w + 2.6, y, w, h]]; }
+    return out;
+  }
+  const centriSegni = () => { const a = MARGINE + SEGNO / 2, b = PAGINA[0] - MARGINE - SEGNO / 2, c = MARGINE + SEGNO / 2, d = PAGINA[1] - MARGINE - SEGNO / 2;
+    return { 0: [a, c], 1: [b, c], 2: [a, d], 3: [b, d] }; };
+  return { PAGINA, MARGINE, SEGNO, QR_LATO, GIORNI, CASELLA, RIGA, SLOT, COLONNE, LARGO, X_INIZIO, xColonna, yRiga, caselle, centriSegni };
+})();
+
+const S = 10, SOGLIA_VUOTA = 0.02, LIMITI = { max: [70, 230], min: [35, 140], bpm: [30, 160] }, QUALITA_MIN = 0.9, PX_MM_MIN = 6.0;
+const FIDUCIA_MIN = 0.8, FIDUCIA_O2 = 0.9;
+const tr = Math.trunc;
+
+/* ---------- numeri come numpy ---------- */
+const mediana = a => { const s = Float64Array.from(a).sort(), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+function polyfit(x, y, g){        // minimi quadrati (np.polyfit) con le equazioni normali, coefficienti dal grado più alto
+  const n = g + 1, A = Array.from({ length: n }, () => new Float64Array(n + 1)), xm = x.reduce((a, b) => a + Math.abs(b), 0) / x.length || 1;
+  for (let k = 0; k < x.length; k++){ const t = x[k] / xm, p = []; for (let i = 0; i <= 2 * g; i++) p.push(t ** i);
+    for (let r = 0; r < n; r++){ for (let c = 0; c < n; c++) A[r][c] += p[2 * g - r - c]; A[r][n] += y[k] * p[g - r]; } }
+  for (let c = 0; c < n; c++){ let m = c; for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[m][c])) m = r; [A[c], A[m]] = [A[m], A[c]];
+    for (let r = 0; r < n; r++) if (r !== c){ const f = A[r][c] / A[c][c]; for (let k = c; k <= n; k++) A[r][k] -= f * A[c][k]; } }
+  return A.map((r, i) => r[n] / r[i] / xm ** (g - i));
+}
+const polyval = (co, x) => co.reduce((a, c) => a * x + c, 0);
+const interp = (x, xp, fp) => { if (Number.isNaN(x)) return NaN; if (x <= xp[0]) return fp[0]; if (x >= xp[xp.length - 1]) return fp[fp.length - 1];
+  let i = 1; while (xp[i] < x) i++; return fp[i - 1] + (fp[i] - fp[i - 1]) * (x - xp[i - 1]) / (xp[i] - xp[i - 1]); };
+const linspace = (a, b, n) => Array.from({ length: n }, (_, i) => (n === 1 ? a : a + (b - a) * i / (n - 1)));
+
+/* ---------- pagina ---------- */
+function segni(cv, gray){
+  const diz = cv.getPredefinedDictionary(cv.DICT_4X4_50), p = new cv.aruco_DetectorParameters();
+  p.adaptiveThreshWinSizeMax = 73; p.polygonalApproxAccuracyRate = 0.08; p.minMarkerDistanceRate = 0.01; p.perspectiveRemovePixelPerCell = 8;
+  p.cornerRefinementMethod = cv.CORNER_REFINE_SUBPIX;
+  const det = new cv.aruco_ArucoDetector(diz, p, new cv.aruco_RefineParameters(10, 3, true));
+  const corners = new cv.MatVector(), ids = new cv.Mat(), rej = new cv.MatVector();
+  det.detectMarkers(gray, corners, ids, rej);
+  const best = {};
+  for (let k = 0; k < ids.rows; k++){
+    const i = ids.data32S[k], c = corners.get(k), pts = [0, 1, 2, 3].map(j => [c.data32F[2 * j], c.data32F[2 * j + 1]]);
+    let a = 0; for (let j = 0; j < 4; j++){ const [x1, y1] = pts[j], [x2, y2] = pts[(j + 1) % 4]; a += x1 * y2 - x2 * y1; } a = Math.abs(a) / 2;
+    if (i >= 0 && i <= 3 && a > (best[i]?.[0] ?? 0)) best[i] = [a, pts];
+    c.delete();
+  }
+  corners.delete(); ids.delete(); rej.delete(); det.delete(); p.delete();
+  return Object.fromEntries(Object.entries(best).map(([i, v]) => [i, v[1]]));
+}
+function raddrizza(cv, img){
+  const gray = new cv.Mat(); cv.cvtColor(img, gray, cv.COLOR_RGBA2GRAY);
+  const t = segni(cv, gray); gray.delete();
+  const n = Object.keys(t).length;
+  if (n === 1 || n === 2) throw new Error(`sembra il modulo stampato, ma vedo solo ${n} dei 4 segni neri agli angoli: rifai la foto con tutta la pagina e i 4 segni dentro l'inquadratura`);
+  if (n < 3) throw new Error("non trovo i segni neri agli angoli del modulo: fotografa la pagina intera");
+  const h2 = MM.SEGNO / 2, c = MM.centriSegni(), src = [], dst = [];
+  for (const [i, cc] of Object.entries(t)) cc.forEach(([px, py], j) => { const [dx, dy] = [[-h2, -h2], [h2, -h2], [h2, h2], [-h2, h2]][j];
+    src.push(px, py); dst.push((c[i][0] + dx) * S, (c[i][1] + dy) * S); });
+  const ms = cv.matFromArray(src.length / 2, 1, cv.CV_32FC2, src), md = cv.matFromArray(dst.length / 2, 1, cv.CV_32FC2, dst);
+  const H = cv.findHomography(ms, md), W = new cv.Mat();
+  cv.warpPerspective(img, W, H, new cv.Size(tr(MM.PAGINA[0] * S), tr(MM.PAGINA[1] * S)), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar(255, 255, 255, 255));
+  const pxmm = Object.values(t).reduce((a, cc) => a + Math.hypot(cc[0][0] - cc[1][0], cc[0][1] - cc[1][1]), 0) / n / MM.SEGNO;
+  ms.delete(); md.delete(); H.delete();
+  return [W, pxmm];
+}
+function leggiQr(cv, W){
+  const x = (MM.PAGINA[0] - MM.MARGINE - MM.SEGNO - 2 - MM.QR_LATO) * S, y = (MM.MARGINE - 1) * S, m = 4 * S;
+  const x0 = Math.max(0, tr(x - m)), y0 = Math.max(0, tr(y - m)), x1 = Math.min(W.cols, tr(x + MM.QR_LATO * S + m)), y1 = Math.min(W.rows, tr(y + MM.QR_LATO * S + m));
+  const zona = W.roi(new cv.Rect(x0, y0, x1 - x0, y1 - y0)), rgb = new cv.Mat(), g = new cv.Mat(), b = new cv.Mat(), r2 = new cv.Mat();
+  cv.cvtColor(zona, rgb, cv.COLOR_RGBA2RGB); cv.cvtColor(zona, g, cv.COLOR_RGBA2GRAY);
+  cv.threshold(g, b, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU); cv.resize(g, r2, new cv.Size(0, 0), 2, 2, cv.INTER_CUBIC);
+  const det = new cv.QRCodeDetector(); let esito = null;
+  for (const prova of [rgb, g, b, r2]){
+    let testo = ''; const pts = new cv.Mat(), dritto = new cv.Mat();
+    try { testo = det.detectAndDecode(prova, pts, dritto); } catch { testo = ''; }
+    pts.delete(); dritto.delete();
+    if (testo){ const p = testo.split(';'); if (p.length === 3 && /^\d{4}-\d{2}-\d{2}$/.test(p[1]) && /^\d+$/.test(p[2])) esito = [p[0], p[1], +p[2]]; break; }
+  }
+  [zona, rgb, g, b, r2].forEach(z => z.delete()); det.delete();
+  return esito;
+}
+
+/* ---------- maschere: linee azzurre e inchiostro ---------- */
+function maschere(cv, W){
+  const n = W.rows * W.cols, d = W.data, g = new cv.Mat(); cv.cvtColor(W, g, cv.COLOR_RGBA2GRAY);
+  const dil = new cv.Mat(), bgM = new cv.Mat(), k15 = cv.Mat.ones(15, 15, cv.CV_8U);
+  cv.dilate(g, dil, k15); cv.GaussianBlur(dil, bgM, new cv.Size(0, 0), 20); k15.delete(); dil.delete();
+  const gd = g.data, bg = bgM.data, linee = new cv.Mat(W.rows, W.cols, cv.CV_8U), sicuro = new cv.Mat(W.rows, W.cols, cv.CV_8U), debole = new cv.Mat(W.rows, W.cols, cv.CV_8U);
+  const L = linee.data, Si = sicuro.data, De = debole.data;
+  for (let i = 0; i < n; i++){
+    const rel = gd[i] / Math.max(bg[i], 1), blu = (d[4 * i + 2] - d[4 * i]) > Math.min(35, 0.17 * bg[i]);
+    L[i] = blu && rel < 0.88 && rel > 0.35 ? 1 : 0;
+    Si[i] = (rel < 0.62 && !blu) || rel < 0.42 ? 1 : 0;
+    De[i] = (rel < 0.76 && !blu) || Si[i] ? 1 : 0;
+  }
+  g.delete(); bgM.delete();
+  const lab = new cv.Mat(), nl = cv.connectedComponents(debole, lab, 8, cv.CV_32S), buoni = new Uint8Array(nl), Lb = lab.data32S;
+  for (let i = 0; i < n; i++) if (Si[i]) buoni[Lb[i]] = 1;
+  buoni[0] = 0;
+  const inch = new cv.Mat(W.rows, W.cols, cv.CV_8U), I = inch.data;
+  for (let i = 0; i < n; i++) I[i] = buoni[Lb[i]];
+  lab.delete(); sicuro.delete(); debole.delete();
+  const op = (src, r, c, tipo) => { const k = cv.Mat.ones(r, c, cv.CV_8U), o = new cv.Mat(); cv.morphologyEx(src, o, tipo, k); k.delete(); return o; };
+  const oriz = op(inch, 1, 45, cv.MORPH_OPEN), chiuso = op(inch, 1, 9, cv.MORPH_CLOSE), oriz2 = op(chiuso, 1, 6 * S, cv.MORPH_OPEN), vert = op(inch, 13 * S, 1, cv.MORPH_OPEN);
+  chiuso.delete();
+  cv.bitwise_or(oriz, oriz2, oriz); oriz2.delete();
+  const dO = new cv.Mat(), dV = new cv.Mat(), k31 = cv.Mat.ones(3, 1, cv.CV_8U), k53 = cv.Mat.ones(5 * S, 3, cv.CV_8U);
+  cv.dilate(oriz, dO, k31); cv.dilate(vert, dV, k53); k31.delete(); k53.delete(); oriz.delete(); vert.delete();
+  const O = dO.data, V = dV.data;
+  for (let i = 0; i < n; i++) I[i] = I[i] & (O[i] ? 0 : 1) & (V[i] ? 0 : 1);
+  dO.delete(); dV.delete();
+  const inch2 = op(inch, 5, 5, cv.MORPH_CLOSE); inch.delete();
+  return [linee, inch2];
+}
+
+/* ---------- griglia delle caselle ---------- */
+function gauss1d(cv, prof){
+  const m = cv.matFromArray(prof.length, 1, cv.CV_32F, Array.from(prof)), o = new cv.Mat();
+  cv.GaussianBlur(m, o, new cv.Size(0, 0), 3); const r = Float32Array.from(o.data32F); m.delete(); o.delete(); return r;
+}
+function adatta(cv, prof0, bordi, ampiezza = 70, limB = 0.04){
+  const prof = gauss1d(cv, prof0), n = prof.length, c = bordi.reduce((a, b) => a + b, 0) / bordi.length;
+  const punteggio = pos => { let s = 0; for (const v of pos){ const k = tr(v); if (k >= 0 && k < n) s += prof[k]; } return s; };
+  let best = [-1, 0, 1];
+  const nb = Math.ceil((2 * limB + 1e-9) / 0.002);
+  for (let ib = 0; ib < nb; ib++){
+    const b = (1 - limB) + ib * 0.002, pos0 = bordi.map(v => c + b * (v - c));
+    for (let a = -ampiezza; a <= ampiezza; a++){ const s = punteggio(pos0.map(v => v + a)); if (s > best[0]) best = [s, a, b]; }
+  }
+  const [, a, b] = best;
+  let q = null, qs = -Infinity;
+  for (const qq of linspace(-3e-5, 3e-5, 31)){ const s = punteggio(bordi.map(v => c + b * (v - c) + a + qq * (v - c) ** 2)); if (s > qs){ qs = s; q = qq; } }
+  return v => c + b * (v - c) + a + q * (v - c) ** 2;
+}
+function robusta(xs, Y, grado = 2){
+  let ok = xs.map(() => true), co;
+  for (let it = 0; it < 3; it++){
+    const xo = xs.filter((_, i) => ok[i]), gr = ok.filter(Boolean).length > grado + 2 ? grado : 1;
+    co = Y[0].map((_, k) => polyfit(xo, Y.filter((_, i) => ok[i]).map(r => r[k]), gr));
+    const dev = xs.map((x, i) => mediana(co.map((cc, k) => Math.abs(polyval(cc, x) - Y[i][k]))));
+    const md = mediana(dev.filter((_, i) => ok[i])); ok = dev.map(v => v < Math.max(6, 2.5 * md));
+  }
+  return xs.map(x => co.map(cc => polyval(cc, x)));
+}
+function lisciaGiorni(est){
+  const gi = est.map((_, i) => i), out = est.map(r => r.slice());
+  for (let k = 0; k < est[0].length; k++){
+    const col = est.map(r => r[k]); let ok = gi.map(() => true), co;
+    for (let it = 0; it < 3; it++){
+      co = polyfit(gi.filter((_, i) => ok[i]), col.filter((_, i) => ok[i]), 2);
+      const res = gi.map(i => Math.abs(polyval(co, i) - col[i])), md = mediana(res.filter((_, i) => ok[i]));
+      ok = res.map(v => v < Math.max(4, 2.5 * md));
+    }
+    gi.forEach(i => { out[i][k] = polyval(co, i); });
+  }
+  return out;
+}
+const ORDINE = (() => { const c = []; for (const s of MM.SLOT) for (const [campo, box] of Object.entries(MM.caselle(0, s))) box.forEach((b, k) => c.push([b[0], `${s}|${campo}|${k}`]));
+  c.sort((a, b) => a[0] - b[0]); return Object.fromEntries(c.map((x, i) => [x[1], i])); })();
+const ordine = key => ORDINE[key.split('|').slice(1).join('|')];
+function interni(cv, linee){
+  const k = cv.Mat.ones(5, 5, cv.CV_8U), ch = new cv.Mat(); cv.morphologyEx(linee, ch, cv.MORPH_CLOSE, k); k.delete();
+  const inv = new cv.Mat(ch.rows, ch.cols, cv.CV_8U); for (let i = 0; i < ch.data.length; i++) inv.data[i] = 1 - ch.data[i]; ch.delete();
+  const lab = new cv.Mat(), st = new cv.Mat(), cen = new cv.Mat(), n = cv.connectedComponentsWithStats(inv, lab, st, cen, 4, cv.CV_32S);
+  const w0 = MM.CASELLA[0] * S, h0 = MM.CASELLA[1] * S, out = [];
+  for (let k = 1; k < n; k++){ const [x, y, w, h, a] = [0, 1, 2, 3, 4].map(j => st.data32S[k * 5 + j]);
+    if (0.75 * w0 < w && w < 1.15 * w0 && 0.75 * h0 < h && h < 1.15 * h0 && a > 0.8 * w * h) out.push([x - 1.5, y - 1.5, x + w + 1.5, y + h + 1.5]); }
+  [inv, lab, st, cen].forEach(z => z.delete());
+  return out;
+}
+function somme(M, r0, r1, c0, c1, asse){      // somme di una zona della maschera: asse 1 = per riga, 0 = per colonna
+  r0 = Math.max(0, r0); c0 = Math.max(0, c0); r1 = Math.min(M.rows, r1); c1 = Math.min(M.cols, c1);
+  const out = new Float64Array(asse === 1 ? Math.max(0, r1 - r0) : Math.max(0, c1 - c0)), d = M.data, W = M.cols;
+  for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++){ const v = d[r * W + c]; if (v) out[asse === 1 ? r - r0 : c - c0] += v; }
+  return out;
+}
+function griglia(cv, linee){
+  const op = (r, c) => { const k = cv.Mat.ones(r, c, cv.CV_8U), o = new cv.Mat(); cv.morphologyEx(linee, o, cv.MORPH_OPEN, k); k.delete(); return o; };
+  const oriz = op(1, 25), vert = op(25, 1), hc = MM.CASELLA[1];
+  const bordiY = []; for (let g = 0; g < MM.GIORNI; g++){ const y0 = MM.yRiga(g) + (MM.RIGA - hc) / 2; bordiY.push(y0 * S, (y0 + hc) * S); }
+  const xA = MM.X_INIZIO + MM.COLONNE[0][1], xB = MM.X_INIZIO + MM.LARGO, centri = linspace(xA + 10, xB - 10, 9).map(v => v * S);
+  // profilo per riga sull'intera altezza (come oriz[:, a:b].sum(1))
+  let Y = centri.map(c => { const prof = somme(oriz, 0, oriz.rows, tr(c - 10 * S), tr(c + 10 * S), 1); return bordiY.map(adatta(cv, prof, bordiY)); });
+  Y = robusta(centri, Y);
+  const mappaY = (x, y) => interp(x, centri, centri.map((_, j) => interp(y, bordiY, Y[j])));
+  const bx = [...new Set(MM.SLOT.flatMap(s => Object.values(MM.caselle(0, s)).flatMap(box => box.flatMap(([x, , w]) => [Number(x.toFixed(2)), Number((x + w).toFixed(2))]))))].sort((a, b) => a - b);
+  const bordiX = bx.map(v => v * S), xm = (MM.X_INIZIO + MM.LARGO / 2) * S;
+  const fascia = (g0, g1) => { const ya = tr(mappaY(xm, (MM.yRiga(g0) + (MM.RIGA - hc) / 2) * S)), yb = tr(mappaY(xm, (MM.yRiga(g1) + (MM.RIGA + hc) / 2) * S));
+    return somme(vert, Math.max(0, ya + 8), Math.max(ya + 9, yb - 8), 0, vert.cols, 0); };
+  const affina = (prof, rif, amp, lim) => rif.map(adatta(cv, prof, rif, amp, lim));
+  const tutta = affina(fascia(0, MM.GIORNI - 1), bordiX, 70, 0.04);
+  let estremi = [];
+  for (let s = 0; s < MM.GIORNI / 7; s++){
+    const posS = affina(fascia(7 * s, 7 * s + 6), tutta, 40, 0.015);
+    for (let g = 7 * s; g < 7 * s + 7; g++){ const pos = affina(fascia(g, g), posS, 20, 0.008); estremi.push([pos[0], pos[pos.length - 1]]); }
+  }
+  estremi = lisciaGiorni(estremi);
+  oriz.delete(); vert.delete();
+  const mappaX = (g, x) => { const [a0, a1] = estremi[g]; return a0 + (x - bordiX[0]) * (a1 - a0) / (bordiX[bordiX.length - 1] - bordiX[0]); };
+  const prevista = (g, [x, y, w, h]) => { const xa = mappaX(g, x * S), xb = mappaX(g, (x + w) * S), xc = (xa + xb) / 2; return [xa, mappaY(xc, y * S), xb, mappaY(xc, (y + h) * S)]; };
+  const ril = interni(cv, linee), tutte = new Map();
+  for (let g = 0; g < MM.GIORNI; g++) for (const slot of MM.SLOT) for (const [campo, box] of Object.entries(MM.caselle(g, slot))) box.forEach((b, k) => tutte.set(`${g}|${slot}|${campo}|${k}`, prevista(g, b)));
+  if (ril.length){
+    const cr = ril.map(r => [(r[0] + r[2]) / 2, (r[1] + r[3]) / 2]), wc = MM.CASELLA[0] * S, hcp = MM.CASELLA[1] * S, spost = new Map();
+    for (const [key, p] of tutte){ const c = [(p[0] + p[2]) / 2, (p[1] + p[3]) / 2];
+      let j = 0, bj = Infinity; cr.forEach((q, i) => { const v = Math.abs(q[0] - c[0]) / wc + Math.abs(q[1] - c[1]) / hcp; if (v < bj){ bj = v; j = i; } });
+      if (Math.abs(cr[j][0] - c[0]) < 0.4 * wc && Math.abs(cr[j][1] - c[1]) < 0.4 * hcp) spost.set(key, ril[j].map((v, i) => v - p[i])); }
+    const giorno = k => k.split('|')[0], scarta = [];
+    for (const [key, v] of spost){
+      const vic = [...spost].filter(([k2]) => giorno(k2) === giorno(key) && k2 !== key && Math.abs(ordine(k2) - ordine(key)) <= 6).map(x => x[1]);
+      if (vic.length >= 3){ const m0 = mediana(vic.map(x => x[0])), m1 = mediana(vic.map(x => x[1]));
+        if (Math.abs(v[0] - m0) > 0.25 * wc || Math.abs(v[1] - m1) > 0.25 * hcp) scarta.push(key); }
+    }
+    for (const k of scarta) spost.delete(k);
+    for (const [key, p] of tutte){
+      if (spost.has(key)){ const sp = spost.get(key); tutte.set(key, p.map((v, i) => v + sp[i])); continue; }
+      const vic = [...spost].filter(([k2]) => giorno(k2) === giorno(key) && Math.abs(ordine(k2) - ordine(key)) <= 4).map(x => x[1]);
+      if (vic.length) tutte.set(key, p.map((v, i) => v + mediana(vic.map(x => x[i]))));
+    }
+  }
+  return (g, slot) => Object.fromEntries(Object.entries(MM.caselle(g, slot)).map(([campo, box]) => [campo, box.map((_, k) => tutte.get(`${g}|${slot}|${campo}|${k}`))]));
+}
+
+/* ---------- inchiostro di una casella ---------- */
+function inchiostro(cv, inch, [xa, ya, xb, yb]){
+  const w = xb - xa, h = yb - ya;
+  const X0 = Math.max(0, tr(xa - 0.3 * w)), X1 = Math.min(inch.cols, tr(xb + 0.3 * w)), Y0 = Math.max(0, tr(ya - 0.6 * h)), Y1 = Math.min(inch.rows, tr(yb + 0.6 * h));
+  const RW = Math.max(0, X1 - X0), RH = Math.max(0, Y1 - Y0), reg = new cv.Mat(RH, RW, cv.CV_8U), R = reg.data, D = inch.data;
+  for (let r = 0; r < RH; r++) for (let c = 0; c < RW; c++) R[r * RW + c] = D[(Y0 + r) * inch.cols + X0 + c];
+  const ia = tr(ya) - Y0, ib = tr(yb) - Y0, ja = tr(xa) - X0, jb = tr(xb) - X0;
+  const media = (r0, r1, c0, c1) => { r0 = Math.max(0, r0); c0 = Math.max(0, c0); r1 = Math.min(RH, r1); c1 = Math.min(RW, c1); let s = 0, n = 0;
+    for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++){ s += R[r * RW + c]; n++; } return n ? s / n : NaN; };
+  const azzera = (r0, r1, c0, c1) => { r0 = Math.max(0, r0); c0 = Math.max(0, c0); r1 = Math.min(RH, r1); c1 = Math.min(RW, c1);
+    for (let r = r0; r < r1; r++) for (let c = c0; c < c1; c++) R[r * RW + c] = 0; };
+  for (const xb_ of [ja, jb]) for (let x = Math.max(0, xb_ - 4); x < Math.min(RW, xb_ + 5); x++) if (media(Math.max(0, ia), ib, x, x + 1) > 0.7) azzera(Math.max(0, ia - 4), ib + 4, x, x + 1);
+  for (const yb_ of [ia, ib]) for (let y = Math.max(0, yb_ - 4); y < Math.min(RH, yb_ + 5); y++) if (media(y, y + 1, Math.max(0, ja), jb) > 0.8) azzera(y, y + 1, Math.max(0, ja - 4), jb + 4);
+  const lab = new cv.Mat(), st = new cv.Mat(), cen = new cv.Mat(), n = RW && RH ? cv.connectedComponentsWithStats(reg, lab, st, cen, 8, cv.CV_32S) : 1;
+  const tieni = new Uint8Array(n), keep = new Uint8Array(RW * RH); let somma = 0;
+  for (let k = 1; k < n; k++){
+    const area = st.data32S[k * 5 + 4]; if (area < 25) continue;
+    const cx = cen.data64F[k * 2] + X0, top = st.data32S[k * 5 + 1] + Y0, alto = st.data32S[k * 5 + 3], bot = top + alto;
+    const virgola = alto < 0.45 * h && top > ya + 0.45 * h && area < 0.05 * w * h;
+    if (xa <= cx && cx <= xb && bot > ya + 0.15 * h && top < yb - 0.15 * h && alto < 1.8 * h && !virgola) tieni[k] = 1;
+  }
+  if (n > 1){ const L = lab.data32S; for (let i = 0; i < keep.length; i++) if (tieni[L[i]]){ keep[i] = 1; somma++; } }
+  [reg, lab, st, cen].forEach(z => z.delete());
+  return { m: keep, w: RW, h: RH, frazione: somma / Math.max(1, w * h), X0, Y0 };
+}
+/** cifra 28x28 come segmenta.ritaglio_seg (riquadro dell'inchiostro, quadrato, 22x22 INTER_AREA, bordo 3) */
+function ritaglio(cv, { m, w }){
+  let x0 = Infinity, x1 = -1, y0 = Infinity, y1 = -1;
+  for (let i = 0; i < m.length; i++) if (m[i]){ const y = Math.floor(i / w), x = i % w; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  const sw = x1 - x0 + 1, sh = y1 - y0 + 1, lato = Math.max(sw, sh), pad = new cv.Mat(lato, lato, cv.CV_8U, new cv.Scalar(0));
+  const oy = Math.floor((lato - sh) / 2), ox = Math.floor((lato - sw) / 2);
+  for (let y = 0; y < sh; y++) for (let x = 0; x < sw; x++) if (m[(y0 + y) * w + x0 + x]) pad.data[(oy + y) * lato + ox + x] = 255;
+  const r = new cv.Mat(); cv.resize(pad, r, new cv.Size(22, 22), 0, 0, cv.INTER_AREA);
+  const out = new Uint8Array(28 * 28); for (let y = 0; y < 22; y++) for (let x = 0; x < 22; x++) out[(y + 3) * 28 + x + 3] = r.data[y * 22 + x];
+  pad.delete(); r.delete();
+  return out;
+}
+
+/* ---------- dalle cifre ai valori ---------- */
+const penAbituale = (v, lh) => { if (!lh) return 0; const [lo, hi] = lh; if (lo <= v && v <= hi) return 0; return 3 + 20 * (v < lo ? (lo - v) / lo : (v - hi) / hi); };
+function decodifica(cas, valoreDi, pen){
+  const piene = cas.map((p, i) => (p ? i : -1)).filter(i => i >= 0);
+  if (!piene.length) return null;
+  const cand = [], cifre = piene.map(() => 0), tot = 10 ** piene.length;
+  for (let n = 0; n < tot; n++){
+    let t = n; for (let j = piene.length - 1; j >= 0; j--){ cifre[j] = t % 10; t = Math.floor(t / 10); }
+    const testo = cas.map(() => ' '); piene.forEach((i, j) => { testo[i] = String(cifre[j]); });
+    const tx = testo.join(''), v = valoreDi(tx); if (v === null) continue;
+    let costo = pen(v); piene.forEach((i, j) => { costo -= Math.log(cas[i][cifre[j]] + 1e-6); });
+    cand.push([costo, tx, v]);
+  }
+  if (!cand.length) return ['', null, 0];
+  cand.sort((a, b) => a[0] - b[0] || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+  const c0 = cand[0][0], s = cand.reduce((a, c) => a + Math.exp(-(c[0] - c0)), 0);
+  return [cand[0][1], cand[0][2], 1 / s];
+}
+const valorePressione = campo => t0 => { const t = t0.trim(), [lo, hi] = LIMITI[campo]; if (!t || t.includes(' ')) return null; const v = parseInt(t, 10);
+  return lo <= v && v <= hi && !(t.length > 1 && t[0] === '0') ? v : null; };
+const valorePeso = t => { if (t.includes(' ')) return null; const v = parseInt(t.slice(0, 2), 10) + parseInt(t[2], 10) / 10; return v >= 30 && v <= 160 ? v : null; };
+const valoreO2 = t => (t.trim() ? 90 + parseInt(t, 10) : null);
+function combacia(LL, perSlot){
+  let tot = 0, sopra = 0;
+  for (const campi of Object.values(perSlot)) for (const box of Object.values(campi)) for (const [xa, ya, xb, yb] of box){
+    const xs = linspace(xa, xb, 20).map(tr), ys = linspace(ya, yb, 20).map(tr);
+    const pts = xs.map(x => [x, tr(ya)]).concat(xs.map(x => [x, tr(yb)]), ys.map(y => [tr(xa), y]), ys.map(y => [tr(xb), y]));
+    for (const [x, y] of pts) if (y >= 0 && y < LL.rows && x >= 0 && x < LL.cols){ tot++; if (LL.data[y * LL.cols + x]) sopra++; }
+  }
+  return sopra / Math.max(1, tot);
+}
+const cornice = boxes => { const xa = Math.min(...boxes.map(b => b[0])), ya = Math.min(...boxes.map(b => b[1])), xb = Math.max(...boxes.map(b => b[2])), yb = Math.max(...boxes.map(b => b[3]));
+  return [xa - 4, ya - 4, xb - xa + 8, yb - ya + 8]; };
+const isoPiu = (iso, g) => new Date(Date.parse(iso + 'T00:00:00Z') + g * 86400000).toISOString().slice(0, 10);
+
+/** img = cv.Mat RGBA della foto; primoGiorno ISO (vale se il QR non si legge); rif = {abituali:[[lo,hi]x3]|null, peso:[kg, incertezza]|null};
+ *  mod = modello delle cifre. Ritorna { righe, info, W } (W = pagina raddrizzata, da liberare con W.delete()). */
+function leggiModulo(cv, img, primoGiorno, rif, mod){
+  const log = globalThis.__logModulo || (() => {});
+  const [W, pxmm] = raddrizza(cv, img); log('raddrizzata');
+  const qr = leggiQr(cv, W); log('qr ' + qr);
+  const primo = qr ? qr[1] : primoGiorno, nGiorni = qr ? Math.min(qr[2], MM.GIORNI) : MM.GIORNI;
+  const [linee, inch] = maschere(cv, W); log('maschere');
+  const caselle = griglia(cv, linee); log('griglia');
+  const ab = rif.abituali, pr = rif.peso;
+  const pen = { max: v => penAbituale(v, ab ? ab[0] : null), min: v => penAbituale(v, ab ? ab[1] : null), bpm: v => penAbituale(v, ab ? ab[2] : null),
+    peso: pr ? v => ((v - pr[0]) / pr[1]) ** 2 / 2 : () => 0, o2: v => (v >= 94 ? 0 : 0.6 * (94 - v)) };
+  const k5 = cv.Mat.ones(5, 5, cv.CV_8U), LL = new cv.Mat(); cv.dilate(linee, LL, k5); k5.delete();
+  const righe = []; let piene = 0;
+  const leggiCampo = (boxes, campo) => {
+    const prob = [];
+    for (const box of boxes){ const r = inchiostro(cv, inch, box); if (r.frazione < SOGLIA_VUOTA){ prob.push(null); continue; } prob.push(K.proba(mod, ritaglio(cv, r))); piene++; }
+    return decodifica(prob, { peso: valorePeso, o2: valoreO2 }[campo] || valorePressione(campo), pen[campo]);
+  };
+  for (let g = 0; g < nGiorni; g++){
+    const data = isoPiu(primo, g), perSlot = Object.fromEntries(MM.SLOT.map(s => [s, caselle(g, s)]));
+    let trovato = false; piene = 0; const n0 = righe.length;
+    let e = leggiCampo(perSlot.matt.peso, 'peso');
+    if (e){ trovato = true; righe.push({ tipo: 'peso', slot: 'peso', giorno: g, data, modulo: true, letto: e[2] !== undefined && e[1] !== null ? e[0] : null, fiducia: e[2], box: cornice(perSlot.matt.peso) }); }
+    for (const s of MM.SLOT){
+      const letti = {}, fids = [];
+      for (const campo of ['max', 'min', 'bpm']){ const x = leggiCampo(perSlot[s][campo], campo); if (!x) continue; letti[campo] = x; fids.push(x[2]); }
+      if (Object.keys(letti).length){
+        trovato = true;
+        const completa = Object.keys(letti).length === 3 && Object.values(letti).every(x => x[1] !== null);
+        righe.push({ tipo: 'press', slot: s, giorno: g, data, modulo: true, letto: completa ? ['max', 'min', 'bpm'].map(c => letti[c][1]).join('-') : null,
+          fiducia: completa ? fids.reduce((a, b) => a * b, 1) : 0, box: cornice(perSlot[s].max.concat(perSlot[s].bpm)) });
+      }
+      e = leggiCampo(perSlot[s].o2, 'o2');
+      if (e){ trovato = true; righe.push({ tipo: 'o2', slot: s, giorno: g, data, modulo: true, letto: e[1] !== null ? String(e[1]) : null, fiducia: e[2], box: cornice(perSlot[s].o2) }); }
+    }
+    if (trovato){
+      const avvisi = [], q = combacia(LL, perSlot);
+      if (q < QUALITA_MIN) avvisi.push(`caselle trovate male in questo giorno (${Math.round(q * 100)}%): controlla tutti i valori sulla foto`);
+      if (piene === 1) avvisi.push('una sola casella scritta in tutto il giorno: forse non è una misura, controlla');
+      if (pxmm < PX_MM_MIN) avvisi.push(`foto a bassa risoluzione (${pxmm.toFixed(1)} pixel/mm): controlla tutti i valori`);
+      for (const r of righe.slice(n0)) r.avviso = avvisi.join('; ');
+      log('giorno ' + g);
+    }
+  }
+  linee.delete(); inch.delete(); LL.delete();
+  return { righe, W, info: { primo, daQr: !!qr, giorni: nGiorni, pxmm: Math.round(pxmm * 10) / 10 } };
+}
+
+/* ---------- tabella per giorno (lettura_auto.tabella_letture) ---------- */
+const CAMPI = ['peso', 'sist_matt', 'diast_matt', 'bpm_matt', 'o2_matt', 'sist_sera', 'diast_sera', 'bpm_sera', 'o2_sera'];
+function tabellaLetture(righe){
+  const per = new Map();
+  for (const r of righe){ if (!per.has(r.data)) per.set(r.data, new Map()); per.get(r.data).set(`${r.tipo}|${r.slot}`, r); }
+  const pc = x => `${Math.round(x * 100)}%`, tab = [];
+  for (const d of [...per.keys()].sort()){
+    const g = per.get(d), riga = { data: d, dubbi: '' }, dubbi = []; CAMPI.forEach(c => { riga[c] = null; });
+    const p = g.get('peso|peso');
+    if (p && p.letto){ riga.peso = parseInt(p.letto, 10) / 10; if (p.fiducia < FIDUCIA_MIN) dubbi.push(`peso incerto (${riga.peso.toFixed(1)}, fiducia ${pc(p.fiducia)})`); }
+    else if (p) dubbi.push('peso: non letto, scrivilo a mano');
+    for (const suf of ['matt', 'sera']){
+      const r = g.get(`press|${suf}`), o = g.get(`o2|${suf}`);
+      if (!r && o && o.modulo){ if (o.letto){ riga[`o2_${suf}`] = parseInt(o.letto, 10); if (o.fiducia < FIDUCIA_O2) dubbi.push(`O2 ${suf} incerta (${o.letto})`); } continue; }
+      if (!r) continue;
+      if (r.letto === null){ dubbi.push(`pressione ${suf}: non letta, scrivila a mano`); continue; }
+      const [s, di, b] = r.letto.split('-').map(Number); riga[`sist_${suf}`] = s; riga[`diast_${suf}`] = di; riga[`bpm_${suf}`] = b;
+      if (r.fiducia < FIDUCIA_MIN) dubbi.push(`pressione ${suf} incerta (${r.letto}, fiducia ${pc(r.fiducia)})`);
+      if (o && o.letto){ riga[`o2_${suf}`] = parseInt(o.letto, 10); if (o.fiducia < FIDUCIA_O2) dubbi.push(`O2 ${suf} incerta (${o.letto})`); }
+    }
+    const avv = [...new Set([...g.values()].map(r => r.avviso).filter(Boolean))].sort();
+    riga.dubbi = dubbi.concat(avv).join('; ');
+    tab.push(riga);
+  }
+  return tab;
+}
+
+return { MM, FIDUCIA_MIN, leggiModulo, CAMPI, tabellaLetture };
+})();</script>
+<script>/* Inserimento dal MODULO STAMPATO fotografato (come "Lettura automatica" dell'app Streamlit): foto -> lettura
+ * (oggetto MF = js/modulo_foto.js con opencv.js) -> tabella di controllo (foto_misure.confronta) -> salvataggio
+ * (foto_misure.salva). opencv.js (10 MB) sta nella cartella cv/ accanto alla pagina e si scarica solo la prima volta;
+ * il modello delle cifre è modello_lettura.npz nella cartella CartellaClinica_Portabile (Drive o PC). */
+'use strict';
+const ETICHETTE_F = { peso: 'Peso', sist_matt: 'Sist. matt', diast_matt: 'Diast. matt', bpm_matt: 'Battiti matt', o2_matt: 'O2 matt',
+  sist_sera: 'Sist. sera', diast_sera: 'Diast. sera', bpm_sera: 'Battiti sera', o2_sera: 'O2 sera' };
+const COLONNE_DB_F = { peso: 'Peso [kg]', sist_matt: 'P.max matt', diast_matt: 'P.min matt', bpm_matt: 'BPM matt', o2_matt: 'O2 matt',
+  sist_sera: 'P.max sera', diast_sera: 'P.min sera', bpm_sera: 'BPM sera', o2_sera: 'O2 sera' };
+const LIMITI_F = { peso: [40, 150], sist: [70, 230], diast: [35, 140], bpm: [30, 160], o2: [80, 100] };
+const SIGLE_F = ['LU', 'MA', 'ME', 'GI', 'VE', 'SA', 'DO'];
+
+let _cv = null, _modCifre = null;
+async function caricaCv(avanz){
+  if (_cv) return _cv;
+  if (location.protocol === 'file:') throw new Error('la lettura delle foto funziona dalla pagina online');
+  avanz?.('Scarico il programma di lettura delle foto (la prima volta, circa 10 MB)…');
+  await new Promise((ok, ko) => { const s = document.createElement('script'); s.src = new URL('cv/opencv.js', location.href).href; s.onload = ok;
+    s.onerror = () => ko(new Error('programma di lettura delle foto non raggiungibile')); document.head.append(s); });
+  let cv = window.cv; if (cv instanceof Promise) cv = await cv;
+  if (!cv.Mat) await new Promise(r => { const t = setInterval(() => { if (cv.Mat){ clearInterval(t); r(); } }, 50); });
+  delete cv.then;     // l'oggetto di opencv ha un metodo then: restituito da una funzione async bloccherebbe la pagina
+  return (_cv = cv);
+}
+async function modelloCifre(){
+  if (_modCifre) return _modCifre;
+  let bytes;
+  if (S.arch?.tipo === 'drive'){
+    const f = (await S.arch.cerca(`name='modello_lettura.npz' and '${S.arch.cart.id}' in parents`))[0];
+    if (!f) throw new Error('su Drive, nella cartella CartellaClinica_Portabile, manca modello_lettura.npz (il modello delle cifre dell\'app Streamlit)');
+    bytes = await S.arch.scarica(f.id);
+  } else if (S.arch?.tipo === 'cartella'){
+    bytes = new Uint8Array(await (await (await S.arch.dir.getFileHandle('modello_lettura.npz')).getFile()).arrayBuffer());
+  } else throw new Error('apri i dati dalla cartella o da Drive');
+  return (_modCifre = await MK.caricaNpz(bytes));
+}
+/** valori abituali e peso di riferimento (lettura_auto._abituali e lettura_modulo._riferimenti) */
+function riferimentiFoto(primo){
+  const tP = C.tGiorno(primo), fine = tP - C.GIORNO, quant = (v, q) => { const s = [...v].sort((a, b) => a - b), p = (s.length - 1) * q, i = Math.floor(p); return s[i] + (s[Math.min(i + 1, s.length - 1)] - s[i]) * (p - i); };
+  const rr = S.g.filter(r => r.t > fine - 365 * C.GIORNO && r.t <= fine);
+  let ab = [];
+  for (const cols of [['P.max matt', 'P.max sera'], ['P.min matt', 'P.min sera'], ['BPM matt', 'BPM sera']]){
+    const v = cols.flatMap(c => rr.map(r => r[c])).filter(C.valido);
+    if (v.length < 30){ ab = null; break; }
+    ab.push([quant(v, 0.005) * 0.9, quant(v, 0.995) * 1.1]);
+  }
+  const p = righe('SELECT "Peso [kg]" AS p, Data FROM inserimento_giornaliero WHERE Data < ? AND "Peso [kg]" IS NOT NULL ORDER BY Data DESC LIMIT 1', [primo])[0];
+  const peso = p && p.p !== null ? [Number(p.p), Math.min(6, 2 + Math.round((tP - C.tGiorno(p.Data)) / C.GIORNO) / 30)] : null;
+  return { abituali: ab, peso };
+}
+/** tabella di controllo (foto_misure.confronta) */
+function confrontaFoto(tab){
+  const arch = new Map(righe('SELECT * FROM inserimento_giornaliero').map(r => [String(r.Data).slice(0, 10), r]));
+  const pesi = righe('SELECT "Peso [kg]" AS p FROM inserimento_giornaliero').map(r => Number(r.p)).filter(v => v && !Number.isNaN(v)).slice(-30);
+  const pesoRif = pesi.length ? (() => { const s = [...pesi].sort((a, b) => a - b), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; })() : null;
+  const g = x => String(Number(x.toPrecision(6)));
+  return tab.map(r => {
+    const avvisi = [];
+    for (const c of MF.CAMPI){ const v = r[c]; if (v === null) continue; const [lo, hi] = LIMITI_F[c.split('_')[0]]; if (!(lo <= v && v <= hi)) avvisi.push(`${ETICHETTE_F[c]} ${g(v)} fuori dai valori plausibili`); }
+    for (const t of ['matt', 'sera']) if (r[`sist_${t}`] !== null && r[`diast_${t}`] !== null && r[`diast_${t}`] >= r[`sist_${t}`]) avvisi.push(`minima ≥ massima (${t})`);
+    if (r.peso !== null && pesoRif && Math.abs(r.peso - pesoRif) > 3) avvisi.push(`peso ${g(r.peso)} lontano dal solito (${g(pesoRif)})`);
+    const a = arch.get(r.data); let stato, importa;
+    if (a){
+      const diff = [], nuovi = [];
+      for (const c of MF.CAMPI){ const v = r[c]; if (v === null) continue; const vec = a[COLONNE_DB_F[c]];
+        if (vec === null || vec === undefined || Number.isNaN(Number(vec))) nuovi.push(ETICHETTE_F[c]);
+        else if (Math.abs(Number(vec) - v) > 1e-9) diff.push(`${ETICHETTE_F[c]}: archivio ${g(Number(vec))} → foto ${g(v)}`); }
+      if (diff.length){ stato = "DIVERSO dall'archivio: " + diff.join('; '); importa = false; }
+      else if (nuovi.length){ stato = 'già presente, la foto aggiunge: ' + nuovi.join(', '); importa = true; }
+      else { stato = 'già presente e uguale'; importa = false; }
+    } else { stato = 'nuovo'; importa = true; }
+    if (avvisi.length){ stato = '⚠️ ' + avvisi.join('; ') + ' · ' + stato; importa = false; }
+    if (r.dubbi.trim()) stato = '❓ dubbi di lettura · ' + stato;
+    return { ...r, importa, stato };
+  });
+}
+/** salvataggio (foto_misure.salva): nei giorni già presenti sovrascrive solo i campi letti, ricalcola medie e O2 minima */
+function salvaFoto(tab){
+  const colonne = righe('PRAGMA table_info(inserimento_giornaliero)').map(r => r.name);
+  let n = 0;
+  for (const r of tab.filter(x => x.importa)){
+    const es = righe('SELECT * FROM inserimento_giornaliero WHERE Data = ?', [r.data])[0], riga = es ? { ...es } : Object.fromEntries(colonne.map(c => [c, null]));
+    riga.Data = r.data;
+    for (const c of MF.CAMPI) if (r[c] !== null && r[c] !== '' && !Number.isNaN(r[c])) riga[COLONNE_DB_F[c]] = c === 'peso' ? Number(r[c]) : Math.round(Number(r[c]));
+    const num = k => (riga[k] === null || riga[k] === undefined || riga[k] === '' ? NaN : Number(riga[k]));
+    const sist = ['P.max matt', 'P.max pom', 'P.max sera'].map(num).filter(v => v > 0), diast = ['P.min matt', 'P.min pom', 'P.min sera'].map(num).filter(v => v > 0);
+    const o2 = ['O2 matt', 'O2 pom', 'O2 sera'].map(num).filter(v => v > 0), r1 = x => Math.round(x * 10) / 10;
+    riga['Media sistolica'] = sist.length ? r1(sist.reduce((a, b) => a + b, 0) / sist.length) : null;
+    riga['Media diastolica'] = diast.length ? r1(diast.reduce((a, b) => a + b, 0) / diast.length) : null;
+    riga['O2 minima'] = o2.length ? Math.min(...o2) : null;
+    S.db.run('DELETE FROM inserimento_giornaliero WHERE Data = ?', [r.data]);
+    S.db.run(`INSERT INTO inserimento_giornaliero (${colonne.map(c => `"${c}"`).join(',')}) VALUES (${colonne.map(() => '?').join(',')})`, colonne.map(c => riga[c] ?? null));
+    n++;
+  }
+  return n;
+}
+
+/** riquadro nella scheda Inserimento */
+function riquadroModulo(){
+  return `<details class="box" id="dModulo" ${S.foto ? 'open' : ''}><summary><b>📷 Leggi dal modulo stampato (foto)</b></summary>
+    <p class="cap">Fotografa una facciata intera del modulo, dritta e con i 4 segni neri agli angoli. Le date le prende dal QR del modulo.
+      Prima del salvataggio controlli tutto nella tabella; i valori incerti sono segnalati.</p>
+    <label class="prim-file">Scatta o scegli la foto<input type="file" id="fotoModulo" accept="image/*" capture="environment"></label>
+    <span class="cap">Primo giorno della facciata (solo se il QR non si legge): <input type="date" id="primoModulo" value="${S.fotoPrimo || C.iso(Date.now())}"></span>
+    <div id="esitoModulo">${S.foto ? tabellaFotoHtml() : ''}</div></details>`;
+}
+function tabellaFotoHtml(){
+  const F = S.foto, tab = F.tab, inp = (i, c) => `<input data-i="${i}" data-c="${c}" value="${tab[i][c] ?? ''}" inputmode="decimal" class="v">`;
+  return `<p class="cap">${F.info.daQr ? `Date dal QR: dal ${C.ddmm(C.tGiorno(F.info.primo))}` : `QR non letto: date dal ${C.ddmm(C.tGiorno(F.info.primo))} (indicato da te)`}
+      · risoluzione ${String(F.info.pxmm).replace('.', ',')} px/mm · ${tab.length} giorni scritti</p>
+    <details><summary class="cap">Vedi la pagina letta (verde = sicuro, arancio = incerto, rosso = non letto)</summary><img src="${F.vista}" class="vistaModulo" alt="pagina letta"></details>
+    <div class="scorri"><table class="tab tabFoto"><tr><th>Salva</th><th>Data</th>${MF.CAMPI.map(c => `<th>${ETICHETTE_F[c].replace(' ', '<br>')}</th>`).join('')}</tr>
+    ${tab.map((r, i) => `<tr class="${r.dubbi ? 'dubbio' : ''}"><td><input type="checkbox" data-imp="${i}" ${r.importa ? 'checked' : ''}></td>
+      <td>${SIGLE_F[C.giornoSett(C.tGiorno(r.data))]} ${C.ddmm(C.tGiorno(r.data), 0)}</td>${MF.CAMPI.map(c => `<td>${inp(i, c)}</td>`).join('')}</tr>
+      <tr class="${r.dubbi ? 'dubbio' : ''} statoFoto"><td></td><td colspan="${MF.CAMPI.length + 1}" class="cap"><div class="testoStato">${esc(r.stato)}${r.dubbi ? `<br><b>${esc(r.dubbi)}</b>` : ''}</div></td></tr>`).join('')}</table></div>
+    <button id="salvaModulo" class="prim grande">Salva i giorni spuntati</button> <button id="annullaModulo">Annulla</button>`;
+}
+function collegaModulo(el){
+  const f = el.querySelector('#fotoModulo'); if (!f) return;
+  el.querySelector('#primoModulo').onchange = e => { S.fotoPrimo = e.target.value; };
+  f.onchange = async () => {
+    const file = f.files[0]; if (!file) return;
+    const box = $('#esitoModulo'), avanz = t => { box.innerHTML = `<p class="cap">${esc(t)}</p>`; };
+    const attesa = S.arch?.pronto?.();
+    try {
+      if (attesa) await attesa;
+      const [cv, mod] = await Promise.all([caricaCv(avanz), modelloCifre()]);
+      avanz('Leggo la foto…');
+      const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }), cvs = document.createElement('canvas');
+      cvs.width = bmp.width; cvs.height = bmp.height; const cx = cvs.getContext('2d'); cx.drawImage(bmp, 0, 0);
+      const img = cv.matFromImageData(cx.getImageData(0, 0, cvs.width, cvs.height)); cvs.width = cvs.height = 0;
+      await new Promise(r => setTimeout(r, 30));
+      const primo = $('#primoModulo').value || C.iso(Date.now());
+      let res;
+      try { res = MF.leggiModulo(cv, img, primo, riferimentiFoto(primo), mod); } finally { img.delete(); }
+      res.info.primo && (res = { ...res, rif: riferimentiFoto(res.info.primo) });
+      const letti = res.righe.filter(r => r.tipo !== 'data');
+      if (!letti.length){ res.W.delete(); throw new Error('nel modulo non trovo caselle scritte'); }
+      // vista ridotta con i campi letti colorati
+      const s = Math.min(1, 1400 / Math.max(res.W.rows, res.W.cols)), V = new cv.Mat(); cv.resize(res.W, V, new cv.Size(0, 0), s, s, cv.INTER_AREA); res.W.delete();
+      const can = document.createElement('canvas'); can.width = V.cols; can.height = V.rows;
+      can.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(V.data), V.cols, V.rows), 0, 0); V.delete();
+      const g = can.getContext('2d'); g.lineWidth = 2;
+      for (const r of letti){ const sog = r.tipo === 'o2' ? MF.FIDUCIA_O2 : MF.FIDUCIA_MIN; g.strokeStyle = r.letto ? (r.fiducia >= sog ? '#00a000' : '#ff8c00') : '#e00000';
+        const [x, y, w, h] = r.box; g.strokeRect(x * s, y * s, w * s, h * s); }
+      S.foto = { info: res.info, tab: confrontaFoto(MF.tabellaLetture(letti)), vista: can.toDataURL('image/jpeg', 0.8) };
+      box.innerHTML = tabellaFotoHtml(); collegaTabellaFoto();
+    } catch (e){ box.innerHTML = `<p class="rosso">Foto non letta: ${esc(e.message)}</p>`; }
+    finally { f.value = ''; }
+  };
+  if (S.foto) collegaTabellaFoto();
+}
+function collegaTabellaFoto(){
+  const tab = S.foto.tab;
+  document.querySelectorAll('.tabFoto [data-imp]').forEach(c => c.onchange = () => { tab[+c.dataset.imp].importa = c.checked; });
+  document.querySelectorAll('.tabFoto input.v').forEach(x => x.onchange = () => { const v = x.value.trim().replace(',', '.'); tab[+x.dataset.i][x.dataset.c] = v === '' ? null : Number(v); });
+  $('#annullaModulo').onclick = () => { S.foto = null; disegna(); };
+  $('#salvaModulo').onclick = () => {
+    if (!tab.some(r => r.importa)) return toast('Nessun giorno spuntato.', true);
+    let n = 0; azione(() => { n = salvaFoto(tab); }, 'Misure dal modulo salvate.').then(() => { if (n){ S.foto = null; disegna(); toast(`${n} giorni salvati dal modulo.`); } });
   };
 }
 </script>

@@ -1,5 +1,5 @@
 /* Cartella clinica: la pagina si apre come app. La pagina si prende sempre dalla rete se c'è (così ogni nuova versione
- * arriva subito) e dalla memoria del telefono se la rete manca; i file dell'OCR, grandi, si tengono in memoria.
+ * arriva subito) e dalla memoria del telefono se la rete manca; i file dell'OCR e di opencv, grandi, si tengono in memoria.
  * I dati sanitari non passano mai di qui: arrivano da Google Drive, che non viene messo in memoria. */
 const CACHE = 'cartella-clinica-v1';
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./', './manifest.json', './icona-192.png']))); });
@@ -10,7 +10,7 @@ self.addEventListener('activate', e => e.waitUntil((async () => {
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== location.origin) return;          // Google Drive e Google: mai in memoria
-  if (u.pathname.includes('/ocr/')){
+  if (u.pathname.includes('/ocr/') || u.pathname.includes('/cv/')){     // OCR e lettura delle foto: file grandi che non cambiano
     e.respondWith(caches.open(CACHE).then(async c => (await c.match(e.request)) || fetch(e.request).then(r => { if (r.ok) c.put(e.request, r.clone()); return r; })));
     return;
   }
