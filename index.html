@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1f4e79">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icona-192.png">
+<link rel="apple-touch-icon" href="icona-192.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Cartella clinica (versione HTML)</title>
@@ -103,6 +106,9 @@ form.valori td input { padding: 4px 6px; font: inherit; border: 1px solid #b8c2c
 form.valori input[name^=val] { width: 5em; min-width: 5em; }
 @media (max-width: 700px) { form.valori input[name^=par] { min-width: 120px; } form.valori td.cap { font-size: 11px; } }
 ul.auto li { margin: 4px 0; } ul.auto li.annullato { color: #888; text-decoration: line-through; } ul.auto button { padding: 2px 8px; font-size: 12px; }
+.sotto { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 10px; } .sotto button.on { background: #1f4e79; color: #fff; border-color: #1f4e79; }
+.scelte { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 12px; max-height: 320px; overflow: auto; margin: 8px 0; }
+.scelte label { font-size: 13px; } #cercaPar { width: 100%; max-width: 360px; margin-top: 6px; font: inherit; padding: 5px 7px; border: 1px solid #b8c2cf; border-radius: 6px; }
 </style>
 </head>
 <body>
@@ -143,6 +149,7 @@ ul.auto li { margin: 4px 0; } ul.auto li.annullato { color: #888; text-decoratio
     <label><input type="checkbox" id="fEv" checked> Eventi clinici</label>
     <label><input type="checkbox" id="fMM" checked> Medie mobili</label>
     <label>Finestra <input type="range" id="fGMM" min="3" max="30" value="7"> <b id="vGMM">7</b> gg</label>
+    <button id="bRepPeriodo" title="Report con statistiche, terapie, eventi e note del periodo scelto">Report del periodo</button>
   </div>
   <div id="contenuto"></div>
 </main>
@@ -1590,14 +1597,14 @@ function periodo(){
 }
 // [chiave, nome, nome breve per il telefono]
 const SCHEDE = [['cruscotto', 'Cruscotto', 'Cruscotto'], ['inserimento', 'Inserimento giornaliero', 'Inserisci'], ['diario', 'Diario dello stato', 'Diario'],
-  ['terapie', 'Terapie ed eventi', 'Terapie'], ['visite', 'Visite ed esami', 'Visite/esami'], ['anni', 'Confronto anni', 'Anni'], ['parametri', 'Parametri', 'Parametri']];
+  ['terapie', 'Terapie ed eventi', 'Terapie'], ['esami', 'Esami sangue e urine', 'Esami'], ['visite', 'Visite ed esami', 'Visite/esami'], ['anni', 'Confronto anni', 'Anni'], ['parametri', 'Parametri', 'Parametri']];
 const TELEFONO = () => matchMedia('(max-width: 700px)').matches;
 function disegna(){
   const tel = TELEFONO();
   $('#schede').innerHTML = SCHEDE.map(([k, n, b]) => `<button data-s="${k}" class="${k === S.scheda ? 'on' : ''}">${tel ? b : n}</button>`).join('');
   $('#schede .on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   $('#bPiu').hidden = S.scheda === 'inserimento';
-  const fn = { cruscotto, diario, inserimento, terapie, visite, anni, parametri }[S.scheda];
+  const fn = { cruscotto, diario, inserimento, terapie, esami: schedaEsami, visite, anni, parametri }[S.scheda];
   $('#filtri').hidden = S.scheda !== 'cruscotto';
   fn($('#contenuto'));
 }
@@ -2069,6 +2076,8 @@ async function avvioDrive(){
   await apriArchivio(arch);
 }
 document.addEventListener('DOMContentLoaded', async () => {
+  // app installabile: solo dalla pagina online (https)
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
   const puòCartella = 'showDirectoryPicker' in window;
   $('#bCartella').hidden = !puòCartella;
   $('#clientId').value = LS.get('clientId') || CLIENT_ID_PREDEFINITO || '';
@@ -2091,6 +2100,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#bScarica').onclick = scaricaDb;
   $('#bSalva').onclick = () => azione(() => {}, 'Salvato.');
   $('#bReport').onclick = () => { try { reportMedico(); } catch (e){ toast('Report non creato: ' + e.message, true); } };
+  $('#bRepPeriodo').onclick = () => { try { reportPeriodo(); } catch (e){ toast('Report non creato: ' + e.message, true); } };
   $('#bRicarica').onclick = () => { if (!S.arch) return location.reload();
     if (S.daSalvare && !confirm('Ci sono modifiche non salvate: ricaricando si perdono. Continuare?')) return;
     const attesa = S.arch.pronto(); prova(async () => { if (attesa) await attesa; await apriArchivio(S.arch); toast('Dati ricaricati.'); }); };
@@ -2347,6 +2357,331 @@ async function testoDocumento(f, avanz, permettiOcr = true){
   return { testo: t, metodo: 'OCR (pagina web)' };
 }
 </script>
+<script>const A = (() => {
+/* Analisi statistica dello storico esami: porting di analisi_esami.py (scipy) in JavaScript.
+ * Theil-Sen, Kendall (esatto o asintotico come scipy "auto"), MAD robusta, Spearman con p dalla t di Student,
+ * Benjamini-Hochberg. Verificato con verifica/confronta_esami_analisi.mjs sul database reale. */
+
+const MIN_TREND = 4, MIN_GIORNI_TREND = 180, P_TREND = 0.05, MIN_COPPIE = 8, RHO_MIN = 0.5, Q_CORR = 0.10, Z_INSOLITO = 3.0;
+const RELAZIONI = [['Creatinina', 'eGFR'], ['Emoglobina', 'Ematocrito'], ['Emoglobina', 'Globuli rossi (RBC)'], ['Ematocrito', 'Globuli rossi (RBC)'],
+  ['MCV', 'MCH'], ['RDW-SD', 'RDW-CV'], ['Colesterolo totale', 'Colesterolo LDL'], ['Proteine totali', 'Albumina'], ['Media sistolica 14 gg', 'Media diastolica 14 gg']];
+for (const b of ['Neutrofili', 'Linfociti', 'Monociti', 'Eosinofili', 'Basofili']){ RELAZIONI.push([`${b} %`, `${b} (assoluti)`], [`${b} (assoluti)`, 'Globuli bianchi (WBC)']); }
+RELAZIONI.push(['Neutrofili %', 'Linfociti %']);
+const relazioneNota = (a, b) => RELAZIONI.some(([x, y]) => (x === a && y === b) || (x === b && y === a));
+
+/* ---------- statistica di base ---------- */
+const mediana = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+const media = a => a.reduce((s, x) => s + x, 0) / a.length;
+/** ranghi con la media per i pari merito (scipy.stats.rankdata "average") */
+function ranghi(a){
+  const idx = a.map((v, i) => [v, i]).sort((x, y) => x[0] - y[0]), r = new Array(a.length);
+  for (let i = 0; i < idx.length;){ let j = i; while (j + 1 < idx.length && idx[j + 1][0] === idx[i][0]) j++;
+    const m = (i + j) / 2 + 1; for (let k = i; k <= j; k++) r[idx[k][1]] = m; i = j + 1; }
+  return r;
+}
+function pearson(x, y){ const mx = media(x), my = media(y); let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < x.length; i++){ const a = x[i] - mx, b = y[i] - my; sxy += a * b; sxx += a * a; syy += b * b; }
+  return sxy / Math.sqrt(sxx * syy); }
+// funzione beta incompleta regolarizzata (Numerical Recipes) per la t di Student
+function lgamma(x){ const c = [76.18009172947146, -86.50532032941677, 24.01409824083091, -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5];
+  let y = x, t = x + 5.5; t -= (x + 0.5) * Math.log(t); let s = 1.000000000190015; for (const k of c) s += k / ++y; return -t + Math.log(2.5066282746310005 * s / x); }
+function betacf(a, b, x){ const M = 300, EPS = 3e-16, FP = 1e-300; let qab = a + b, qap = a + 1, qam = a - 1, c = 1, d = 1 - qab * x / qap;
+  if (Math.abs(d) < FP) d = FP; d = 1 / d; let h = d;
+  for (let m = 1; m <= M; m++){ const m2 = 2 * m; let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+    d = 1 + aa * d; if (Math.abs(d) < FP) d = FP; c = 1 + aa / c; if (Math.abs(c) < FP) c = FP; d = 1 / d; h *= d * c;
+    aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2)); d = 1 + aa * d; if (Math.abs(d) < FP) d = FP; c = 1 + aa / c; if (Math.abs(c) < FP) c = FP;
+    d = 1 / d; const del = d * c; h *= del; if (Math.abs(del - 1) < EPS) break; }
+  return h; }
+function betai(a, b, x){ if (x <= 0) return 0; if (x >= 1) return 1;
+  const bt = Math.exp(lgamma(a + b) - lgamma(a) - lgamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+  return x < (a + 1) / (a + b + 2) ? bt * betacf(a, b, x) / a : 1 - bt * betacf(b, a, 1 - x) / b; }
+const tSf2 = (t, df) => betai(df / 2, 0.5, df / (df + t * t));            // 2 * P(T > |t|)
+const normSf = z => 0.5 * erfc(z / Math.SQRT2);
+function erfc(x){ // Numerical Recipes erfcc (errore < 1.2e-7) sostituito da serie più precisa
+  const z = Math.abs(x), t = 1 / (1 + 0.5 * z);
+  const r = t * Math.exp(-z * z - 1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 + t * (-0.18628806 + t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))));
+  return x >= 0 ? r : 2 - r; }
+
+/** scipy.stats.spearmanr(x, y) -> [rho, p] */
+function spearman(x, y){
+  const n = x.length, r = pearson(ranghi(x), ranghi(y));
+  if (!Number.isFinite(r)) return [NaN, NaN];
+  const rr = Math.max(-1, Math.min(1, r));
+  if (Math.abs(rr) === 1) return [rr, 0];
+  const t = rr * Math.sqrt((n - 2) / ((rr + 1) * (1 - rr)));
+  return [rr, tSf2(t, n - 2)];
+}
+/** pendenza di Theil-Sen (scipy.stats.theilslopes(y, x)[0]) */
+function theilSen(y, x){ const s = [];
+  for (let i = 0; i < x.length; i++) for (let j = i + 1; j < x.length; j++){ const dx = x[j] - x[i]; if (dx > 0) s.push((y[j] - y[i]) / dx); else if (dx < 0) s.push((y[i] - y[j]) / -dx); }
+  return mediana(s); }
+/** p a due code di scipy.stats.kendalltau(x, y) (metodo "auto") */
+function kendallP(x, y){
+  const n = x.length; let con = 0, dis = 0;
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++){ const a = Math.sign(x[i] - x[j]) * Math.sign(y[i] - y[j]); if (a > 0) con++; else if (a < 0) dis++; }
+  const pari = v => { const m = new Map(); for (const k of v) m.set(k, (m.get(k) || 0) + 1); return [...m.values()].filter(t => t > 1); };
+  const tx = pari(x), ty = pari(y), xtie = tx.reduce((s, t) => s + t * (t - 1) / 2, 0), ytie = ty.reduce((s, t) => s + t * (t - 1) / 2, 0);
+  const tot = n * (n - 1) / 2;
+  if (xtie === tot || ytie === tot) return NaN;
+  const conMenoDis = con - dis;
+  if (xtie === 0 && ytie === 0 && (n <= 33 || Math.min(dis, tot - dis) <= 1)){
+    const c = Math.min(dis, tot - dis);
+    if (n <= 2) return 1;
+    if (c === 0) return Math.min(1, 2 / fatt(n));
+    if (c === 1) return Math.min(1, 2 / fatt(n - 1));
+    if (4 * c === n * (n - 1)) return 1;
+    let nuovo = new Array(c + 1).fill(0); nuovo[0] = 1; if (c >= 1) nuovo[1] = 1;
+    for (let j = 3; j <= n; j++){
+      const cum = []; let s = 0; for (const v of nuovo){ s += v; cum.push(s); }
+      if (j <= c){ const vecchio = cum.slice(); for (let k = j; k <= c; k++) cum[k] -= vecchio[k - j]; }
+      nuovo = cum;
+    }
+    return Math.min(1, 2 * nuovo.reduce((a, b) => a + b, 0) / fatt(n));
+  }
+  const m = n * (n - 1), x0 = tx.reduce((s, t) => s + t * (t - 1) * (t - 2), 0), y0 = ty.reduce((s, t) => s + t * (t - 1) * (t - 2), 0);
+  const x1 = tx.reduce((s, t) => s + t * (t - 1) * (2 * t + 5), 0), y1 = ty.reduce((s, t) => s + t * (t - 1) * (2 * t + 5), 0);
+  const v = (m * (2 * n + 5) - x1 - y1) / 18 + (2 * xtie * ytie) / m + x0 * y0 / (9 * m * (n - 2));
+  return 2 * normSf(Math.abs(conMenoDis / Math.sqrt(v)));
+}
+function fatt(n){ let f = 1; for (let i = 2; i <= n; i++) f *= i; return f; }
+/** scipy.stats.false_discovery_control(p, method="bh") */
+function bh(p){
+  const m = p.length, ord = p.map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]), q = new Array(m);
+  let min = 1;
+  for (let k = m - 1; k >= 0; k--){ min = Math.min(min, ord[k][0] * m / (k + 1)); q[ord[k][1]] = Math.min(1, min); }
+  return q;
+}
+
+/* ---------- analisi (analisi_esami.py) ----------
+ * esami: righe di C.preparaEsami (t, Parametro, Valore, 'Valore num.', Categoria, Unità, 'Valori rif.', 'Rif. min', 'Rif. max', 'Fuori rif.') */
+const ok = v => v !== null && v !== undefined && !Number.isNaN(v);
+const serie = esami => esami.filter(r => ok(r['Valore num.']) && Number.isFinite(r.t)).map((r, i) => [r, i]).sort((a, b) => a[0].t - b[0].t || a[1] - b[1]).map(x => x[0]);
+const gfmt = x => String(Number(x.toPrecision(6)));
+const segno1 = z => (z >= 0 ? '+' : '') + z.toFixed(1);
+
+function andamentoParametri(esami){
+  const es = serie(esami), gruppi = new Map();
+  for (const r of es){ if (!gruppi.has(r.Parametro)) gruppi.set(r.Parametro, []); gruppi.get(r.Parametro).push(r); }
+  const out = [];
+  for (const [par, g] of gruppi){
+    const v = g.map(r => r['Valore num.']), ult = g[g.length - 1];
+    const riga = { Parametro: par, Categoria: ult.Categoria, 'Unità': ult['Unità'] || '', Prelievi: g.length, Dal: g[0].t, 'Ultimo prelievo': ult.t,
+      'Ultimo valore': ult.Valore, Riferimento: ult['Valori rif.'] === null || ult['Valori rif.'] === undefined ? null : ult['Valori rif.'] || '', 'Fuori rif. (ultimo)': ult['Fuori rif.'] === 1,
+      'Volte fuori rif.': g.filter(r => r['Fuori rif.'] === 1).length, 'Variazione vs precedente': null, Tendenza: '', 'Pendenza/anno': null,
+      'p tendenza': null, 'Valore insolito': '', 'Proiezione (ipotesi)': '' };
+    if (g.length >= 2 && v[v.length - 2] !== 0) riga['Variazione vs precedente'] = (v[v.length - 1] - v[v.length - 2]) / Math.abs(v[v.length - 2]);
+    const anni = g.map(r => Math.round((r.t - g[0].t) / 86400000) / 365.25), arco = Math.round((ult.t - g[0].t) / 86400000);
+    if (g.length >= MIN_TREND && arco >= MIN_GIORNI_TREND && Math.max(...v) - Math.min(...v) > 0){
+      const pend = theilSen(v, anni), p = kendallP(anni, v);
+      riga['Pendenza/anno'] = pend; riga['p tendenza'] = p;
+      if (p < P_TREND){
+        riga.Tendenza = pend > 0 ? 'in aumento' : 'in calo';
+        const lim = pend > 0 ? ult['Rif. max'] : ult['Rif. min'], vu = v[v.length - 1];
+        if (ok(lim) && ((pend > 0 && vu < lim) || (pend < 0 && vu > lim))){
+          const al = (lim - vu) / pend;
+          if (al > 0 && al <= 2) riga['Proiezione (ipotesi)'] = `se la tendenza lineare continuasse, raggiungerebbe ${gfmt(lim)} in circa ${(al * 12).toFixed(0)} mesi`;
+        }
+      } else riga.Tendenza = 'nessuna tendenza chiara';
+    } else riga.Tendenza = 'dati insufficienti';
+    if (g.length >= 5){
+      const prec = v.slice(0, -1), med = mediana(prec), mad = mediana(prec.map(x => Math.abs(x - med))) / 0.6744897501960817;
+      if (mad > 0){ const z = (v[v.length - 1] - med) / mad;
+        if (Math.abs(z) >= Z_INSOLITO) riga['Valore insolito'] = (z > 0 ? 'più alto' : 'più basso') + ` del solito (z robusto ${segno1(z)})`; }
+    }
+    out.push(riga);
+  }
+  return out;
+}
+/** medie di pressione, battiti e peso nei 14 giorni prima di ogni prelievo (almeno 5 giorni) */
+function medieMisurePrima(g, date, giorni = 14){
+  const col = [['Media sistolica', 'Media sistolica 14 gg'], ['Media diastolica', 'Media diastolica 14 gg'], ['Media_BPM', 'Battiti 14 gg'], ['Peso [kg]', 'Peso 14 gg']];
+  const out = new Map();
+  for (const t of date){ const f = g.filter(r => r.t <= t && r.t > t - giorni * 86400000);
+    if (f.length >= 5){ const r = {}; for (const [a, b] of col){ const x = f.map(z => z[a]).filter(ok); r[b] = x.length ? media(x) : NaN; } out.set(t, r); } }
+  return out;
+}
+function correlazioni(esami, g){
+  const es = serie(esami), date = [...new Set(es.map(r => r.t))].sort((a, b) => a - b), larga = new Map(date.map(t => [t, {}]));
+  for (const r of es) larga.get(r.t)[r.Parametro] = r['Valore num.'];     // pivot_table aggfunc="last"
+  let colonne = [...new Set(es.map(r => r.Parametro))].sort();
+  if (g && g.length){ const mis = medieMisurePrima(g, date);
+    if (mis.size){ for (const [t, r] of mis) Object.assign(larga.get(t), r); colonne = colonne.concat(['Media sistolica 14 gg', 'Media diastolica 14 gg', 'Battiti 14 gg', 'Peso 14 gg']); } }
+  const val = c => date.map(t => larga.get(t)[c]).map(x => (ok(x) ? x : null));
+  const nuniq = a => new Set(a.filter(x => x !== null)).size;
+  const cols = colonne.filter(c => { const a = val(c); return a.filter(x => x !== null).length >= MIN_COPPIE && nuniq(a) > 2; });
+  const tempo = date.map(t => Math.round((t - date[0]) / 86400000));
+  const rhoT = {};
+  for (const c of cols){ const a = val(c), idx = a.map((x, i) => (x !== null ? i : -1)).filter(i => i >= 0); rhoT[c] = spearman(idx.map(i => tempo[i]), idx.map(i => a[i]))[0]; }
+  const tutte = [];
+  for (let i = 0; i < cols.length; i++) for (let j = i + 1; j < cols.length; j++){
+    const a = val(cols[i]), b = val(cols[j]), idx = a.map((x, k) => (x !== null && b[k] !== null ? k : -1)).filter(k => k >= 0);
+    const xa = idx.map(k => a[k]), xb = idx.map(k => b[k]);
+    if (idx.length < MIN_COPPIE || nuniq(xa) < 3 || nuniq(xb) < 3) continue;
+    const [rho, p] = spearman(xa, xb);
+    if (!Number.isNaN(rho)) tutte.push([cols[i], cols[j], rho, p, idx.length]);
+  }
+  if (!tutte.length) return { righe: [], nTest: 0 };
+  const q = bh(tutte.map(t => t[3])), righe = [];
+  tutte.forEach(([a, b, rho, p, n], k) => {
+    if (Math.abs(rho) < RHO_MIN || q[k] >= Q_CORR) return;
+    const nota = relazioneNota(a, b) ? 'relazione nota (attesa)'
+      : Math.abs(rhoT[a] || 0) >= 0.5 && Math.abs(rhoT[b] || 0) >= 0.5 ? "entrambi cambiano negli anni: può essere solo l'effetto del tempo" : '';
+    righe.push({ 'Parametro A': a, 'Parametro B': b, 'rho (Spearman)': rho, p, 'q (corretto)': q[k], 'Prelievi in comune': n,
+      Direzione: rho > 0 ? 'salgono e scendono insieme' : "uno sale quando l'altro scende", Nota: nota });
+  });
+  const o = r => (r.Nota === '' ? 0 : 1) + (r.Nota === 'relazione nota (attesa)' ? 1 : 0);
+  righe.sort((x, y) => o(x) - o(y) || x['q (corretto)'] - y['q (corretto)']);
+  return { righe, nTest: tutte.length };
+}
+function segnali(andamento){
+  const out = [];
+  for (const r of andamento){ const m = [];
+    if (r['Fuori rif. (ultimo)']) m.push('ultimo valore fuori dai riferimenti');
+    if (r.Tendenza === 'in aumento' || r.Tendenza === 'in calo') m.push(`tendenza ${r.Tendenza} (p=${r['p tendenza'].toFixed(3)})`);
+    if (r['Valore insolito']) m.push(`ultimo valore ${r['Valore insolito']}`);
+    if (r['Proiezione (ipotesi)']) m.push(r['Proiezione (ipotesi)']);
+    if (m.length) out.push({ Parametro: r.Parametro, 'Ultimo valore': `${r['Ultimo valore']} ${r['Unità']}`.trim(), 'Ultimo prelievo': r['Ultimo prelievo'], Segnali: m.join('; ') });
+  }
+  return out;
+}
+
+return { MIN_TREND, spearman, theilSen, kendallP, bh, andamentoParametri, correlazioni, segnali };
+})();</script>
+<script>/* Scheda "Esami sangue e urine" (come la scheda dell'app Streamlit): andamento con i grafici, analisi statistica
+ * (oggetto A, verificato contro analisi_esami.py), archivio dei valori con eliminazione, inserimento manuale. */
+'use strict';
+const SOTTO_ESAMI = [['andamento', 'Andamento'], ['analisi', 'Analisi'], ['archivio', 'Tutti i valori'], ['manuale', 'Inserisci a mano']];
+function schedaEsami(el){
+  S.subEs ??= 'andamento';
+  const es = S.es;
+  el.innerHTML = `<h2>Esami sangue e urine</h2>
+    <div class="sotto">${SOTTO_ESAMI.map(([k, n]) => `<button data-sub="${k}" class="${k === S.subEs ? 'on' : ''}">${n}</button>`).join('')}</div>
+    <div id="esCont"></div>`;
+  el.querySelectorAll('[data-sub]').forEach(b => b.onclick = () => { S.subEs = b.dataset.sub; disegna(); });
+  const c = $('#esCont');
+  if (!es.length && S.subEs !== 'manuale'){ c.innerHTML = '<p>Archivio degli esami vuoto.</p>'; return; }
+  ({ andamento: esAndamento, analisi: esAnalisi, archivio: esArchivio, manuale: esManuale })[S.subEs](c, es);
+}
+const numEs = es => es.filter(r => C.valido(r['Valore num.']) && Number.isFinite(r.t));
+function ordineParametri(es){
+  const cont = new Map(); for (const r of numEs(es)) cont.set(r.Parametro, (cont.get(r.Parametro) || 0) + 1);
+  const diz = righe('SELECT parametro FROM esami_dizionario ORDER BY ordine, parametro').map(r => r.parametro).filter(p => cont.get(p));
+  return [diz.concat([...cont.keys()].filter(p => !diz.includes(p)).sort()), cont];
+}
+function esAndamento(c, es){
+  const [ordine, cont] = ordineParametri(es);
+  S.parEs ??= C.CHIAVE_ESAMI.filter(p => ordine.includes(p));
+  const q = (S.cercaPar || '').toLowerCase();
+  c.innerHTML = `<details class="box" ${S.apriPar ? 'open' : ''} id="dPar"><summary><b>Parametri da mostrare</b> (${S.parEs.length} scelti)</summary>
+      <input type="search" id="cercaPar" placeholder="Cerca un parametro" value="${esc(S.cercaPar || '')}">
+      <div class="scelte">${ordine.filter(p => !q || p.toLowerCase().includes(q)).map(p => `<label><input type="checkbox" data-par="${esc(p)}" ${S.parEs.includes(p) ? 'checked' : ''}> ${esc(p)} <span class="cap">(${cont.get(p)})</span></label>`).join('')}</div>
+      <button id="parChiave">Solo i parametri chiave</button></details>
+    <p class="cap">Punti rossi = fuori dai valori di riferimento; rombo = valore da referto PDF, cerchio = Excel o manuale.</p>
+    <div class="due">${S.parEs.map((p, i) => `<div class="box"><div id="gEs${i}"></div></div>`).join('')}</div>`;
+  $('#dPar').ontoggle = e => { S.apriPar = e.target.open; };
+  $('#cercaPar').oninput = e => { S.cercaPar = e.target.value; const pos = e.target.selectionStart; disegna(); const x = $('#cercaPar'); x.focus(); x.setSelectionRange(pos, pos); };
+  c.querySelectorAll('[data-par]').forEach(k => k.onchange = () => { const p = k.dataset.par;
+    S.parEs = k.checked ? S.parEs.concat([p]) : S.parEs.filter(x => x !== p); disegna(); });
+  $('#parChiave').onclick = () => { S.parEs = C.CHIAVE_ESAMI.filter(p => ordine.includes(p)); disegna(); };
+  const tutti = numEs(es);
+  S.parEs.forEach((p, i) => {
+    const s = tutti.filter(r => r.Parametro === p).sort((a, b) => a.t - b.t); if (!s.length) return;
+    const ultimo = k => { for (let j = s.length - 1; j >= 0; j--) if (s[j][k] !== null && s[j][k] !== undefined && !Number.isNaN(s[j][k]) && s[j][k] !== '') return s[j][k]; return null; };
+    const mn = ultimo('Rif. min'), mx = ultimo('Rif. max'), um = ultimo('Unità') || '';
+    const forme = [];
+    if (mn !== null) forme.push(oriz(mn, '#2a9d8f', 'dash', 0.9));
+    if (mx !== null && (mx > 0 || mn === 0)) forme.push(oriz(mx, '#d62828', 'dash', 0.9));
+    Plotly.newPlot('gEs' + i, [{ x: s.map(r => C.iso(r.t)), y: s.map(r => r['Valore num.']), mode: 'lines+markers', line: { color: '#457b9d', width: 2 },
+      marker: { size: 9, color: s.map(r => (r['Fuori rif.'] === 1 ? '#d62828' : '#2a9d8f')), symbol: s.map(r => (r.Origine === 'PDF' ? 'diamond' : 'circle')) },
+      customdata: s.map(r => [r.Valore ?? '', r.Origine ?? '', r['Valori rif.'] ?? '']),
+      hovertemplate: `%{x|%d/%m/%Y}<br><b>%{customdata[0]} ${esc(um)}</b><br>rif. %{customdata[2]}<br>origine: %{customdata[1]}<extra></extra>` }],
+    LAY({ title: `<b>${esc(p)}</b> ${um ? '[' + esc(um) + ']' : ''}`, height: 280, altezzaTel: 260, showlegend: false, margin: { l: 40, r: 15, t: 40, b: 30 }, shapes: forme }), CFG);
+  });
+}
+function esAnalisi(c, es){
+  const an = A.andamentoParametri(es), sg = A.segnali(an), co = A.correlazioni(es, S.g);
+  const pct = x => (x === null ? '' : (x * 100).toFixed(0) + '%');
+  c.innerHTML = `<p class="cap">Tendenza = metodo Theil-Sen con test di Kendall, almeno 4 prelievi in 6 mesi; «in aumento/in calo» solo con p &lt; 0,05.
+      Valore insolito = ultimo valore lontano dalla mediana dei precedenti (z robusto ≥ 3). Proiezione = dove arriverebbe la retta di tendenza entro 2 anni:
+      è un'ipotesi, non una previsione clinica. Stessi calcoli dell'app Streamlit.</p>
+    <h3>Segnali da guardare (${sg.length})</h3>
+    ${sg.length ? `<div class="scorri"><table class="tab"><tr><th>Parametro</th><th>Ultimo valore</th><th>Prelievo</th><th>Segnali</th></tr>
+      ${sg.map(s => `<tr><td><b>${esc(s.Parametro)}</b></td><td class="n">${esc(s['Ultimo valore'])}</td><td>${C.ddmm(s['Ultimo prelievo'])}</td><td class="lungo">${esc(s.Segnali)}</td></tr>`).join('')}</table></div>`
+      : '<p class="verde">Nessun segnale statistico.</p>'}
+    <details class="box"><summary><b>Tutti i parametri (${an.length})</b></summary><div class="scorri"><table class="tab">
+      <tr><th>Parametro</th><th>Prelievi</th><th>Ultimo</th><th>Valore</th><th class="sotel">Rif.</th><th>Var. vs prec.</th><th>Tendenza</th><th class="sotel">Pendenza/anno</th><th class="sotel">p</th></tr>
+      ${an.map(r => `<tr><td>${esc(r.Parametro)}</td><td class="n">${r.Prelievi}</td><td>${C.ddmm(r['Ultimo prelievo'], 2)}</td>
+        <td class="n ${r['Fuori rif. (ultimo)'] ? 'rosso' : ''}">${esc(r['Ultimo valore'])} ${esc(r['Unità'])}</td><td class="sotel">${esc(r.Riferimento || '')}</td>
+        <td class="n">${pct(r['Variazione vs precedente'])}</td><td>${esc(r.Tendenza)}</td>
+        <td class="n sotel">${r['Pendenza/anno'] === null ? '' : String(Number(r['Pendenza/anno'].toPrecision(3))).replace('.', ',')}</td>
+        <td class="n sotel">${r['p tendenza'] === null ? '' : r['p tendenza'].toFixed(3).replace('.', ',')}</td></tr>`).join('')}</table></div></details>
+    <h3>Correlazioni</h3>
+    <p class="cap">${co.nTest} coppie confrontate, mostrate quelle con |rho| ≥ 0,5 e q &lt; 0,10 dopo la correzione per test multipli. Sono incluse pressione,
+      battiti e peso medi dei 14 giorni prima di ogni prelievo. Una correlazione dice che due valori si muovono insieme, non che uno causi l'altro.</p>
+    ${co.righe.length ? `<div class="scorri"><table class="tab"><tr><th>A</th><th>B</th><th>rho</th><th>q</th><th>Prelievi</th><th>Direzione</th><th>Nota</th></tr>
+      ${co.righe.map(r => `<tr><td>${esc(r['Parametro A'])}</td><td>${esc(r['Parametro B'])}</td><td class="n">${r['rho (Spearman)'].toFixed(2).replace('.', ',')}</td>
+        <td class="n">${r['q (corretto)'].toFixed(3).replace('.', ',')}</td><td class="n">${r['Prelievi in comune']}</td><td>${esc(r.Direzione)}</td><td class="cap">${esc(r.Nota)}</td></tr>`).join('')}</table></div>`
+      : '<p class="cap">Nessuna correlazione robusta.</p>'}`;
+}
+function esArchivio(c, es){
+  S.fa ??= { anno: '', cat: '', ori: '', fuori: false };
+  const anni = [...new Set(es.filter(r => Number.isFinite(r.t)).map(r => new Date(r.t).getUTCFullYear()))].sort((a, b) => b - a);
+  const cats = [...new Set(es.map(r => r.Categoria).filter(Boolean))].sort();
+  const t = es.filter(r => (!S.fa.anno || new Date(r.t).getUTCFullYear() === +S.fa.anno) && (!S.fa.cat || r.Categoria === S.fa.cat)
+    && (!S.fa.ori || r.Origine === S.fa.ori) && (!S.fa.fuori || r['Fuori rif.'] === 1))
+    .sort((a, b) => b.t - a.t || (a.ordine ?? 9999) - (b.ordine ?? 9999));
+  const sel = (id, v, arr, tutti) => `<select id="${id}"><option value="">${tutti}</option>${arr.map(x => `<option ${String(x) === String(v) ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
+  c.innerHTML = `<div class="box riga filtri-doc">${sel('faAnno', S.fa.anno, anni, 'Tutti gli anni')}${sel('faCat', S.fa.cat, cats, 'Tutte le categorie')}
+      ${sel('faOri', S.fa.ori, ['PDF', 'Excel', 'Manuale', 'Documento'], 'Tutte le origini')}<label><input type="checkbox" id="faFuori" ${S.fa.fuori ? 'checked' : ''}> Solo fuori riferimento</label>
+      <span class="cap">${t.length} valori</span></div>
+    <div class="scorri alta"><table class="tab"><tr><th></th><th>Data</th><th>Parametro</th><th>Valore</th><th class="sotel">Unità</th><th class="sotel">Riferimento</th><th>Origine</th><th class="sotel">Laboratorio</th></tr>
+    ${t.slice(0, 1500).map(r => `<tr><td><input type="checkbox" data-del="${r.id}"></td><td>${C.ddmm(r.t, 2)}</td><td>${esc(r.Parametro)}</td>
+      <td class="n ${r['Fuori rif.'] === 1 ? 'rosso' : ''}">${esc(r.Valore)}${r['Fuori rif.'] === 1 ? ' ⚠' : ''}</td><td class="sotel">${esc(r['Unità'] || '')}</td>
+      <td class="sotel">${esc(r['Valori rif.'] || '')}</td><td>${esc(r.Origine || '')}</td><td class="sotel">${esc(r.Laboratorio || '')}</td></tr>`).join('')}</table></div>
+    ${t.length > 1500 ? '<p class="cap">Mostrati i primi 1500: usa i filtri.</p>' : ''}
+    <p><button id="faElimina" class="ko" disabled>Elimina i valori selezionati</button></p>`;
+  $('#faAnno').onchange = e => { S.fa.anno = e.target.value; disegna(); };
+  $('#faCat').onchange = e => { S.fa.cat = e.target.value; disegna(); };
+  $('#faOri').onchange = e => { S.fa.ori = e.target.value; disegna(); };
+  $('#faFuori').onchange = e => { S.fa.fuori = e.target.checked; disegna(); };
+  const scelti = () => [...c.querySelectorAll('[data-del]:checked')].map(x => +x.dataset.del);
+  c.querySelectorAll('[data-del]').forEach(x => x.onchange = () => { const n = scelti().length; $('#faElimina').disabled = !n; $('#faElimina').textContent = n ? `Elimina ${n} valori` : 'Elimina i valori selezionati'; });
+  $('#faElimina').onclick = () => { const ids = scelti(); if (ids.length && confirm(`Eliminare definitivamente ${ids.length} valori?`))
+    azione(() => { for (const id of ids) S.db.run('DELETE FROM esami_valori WHERE id=?', [id]); }, `${ids.length} valori eliminati.`); };
+}
+function esManuale(c, es){
+  const diz = righe('SELECT parametro, unita FROM esami_dizionario ORDER BY ordine, parametro');
+  S.manPar ??= diz[0]?.parametro || '';
+  const nuovo = S.manPar === '__nuovo__', um = nuovo ? '' : (diz.find(d => d.parametro === S.manPar)?.unita || '');
+  const prec = es.filter(r => r.Parametro === S.manPar && r['Valori rif.']).sort((a, b) => a.t - b.t), rifDef = prec.length ? prec[prec.length - 1]['Valori rif.'] : '';
+  c.innerHTML = `<p class="cap">Per valori senza referto. Usa gli stessi nomi dell'archivio, così finiscono negli stessi grafici.</p>
+    <form id="fMan" class="box form inserisci"><label>Parametro<select name="par"><option value="__nuovo__" ${nuovo ? 'selected' : ''}>➕ Nuovo parametro…</option>
+      ${diz.map(d => `<option ${d.parametro === S.manPar ? 'selected' : ''}>${esc(d.parametro)}</option>`).join('')}</select></label>
+      ${nuovo ? '<label>Nome del nuovo parametro<input name="nuovo" required></label>' : ''}
+      <div class="griglia"><label>Data del prelievo<input type="date" name="data" value="${C.iso(Date.now())}" required></label>
+        <label>Valore (es. 1.8, &lt;5, Assenti)<input name="val" required></label><label>Unità<input name="um" value="${esc(um)}"></label>
+        <label>Riferimento (es. 0.5 - 1.4)<input name="rif" value="${esc(rifDef)}"></label></div>
+      <label class="pieno">Nota (facoltativa)<input name="nota"></label>
+      <label><input type="checkbox" name="sovr" style="width:auto"> Se esiste già un valore per quel giorno, sostituiscilo</label>
+      <button class="prim grande">Aggiungi valore</button></form>`;
+  const fm = $('#fMan');
+  fm.par.onchange = () => { S.manPar = fm.par.value; disegna(); };
+  fm.onsubmit = e => { e.preventDefault();
+    const par = (nuovo ? fm.nuovo.value : S.manPar).trim(), val = fm.val.value.trim().replace(',', '.'), data = fm.data.value;
+    if (!par || !val) return toast('Servono parametro e valore.', true);
+    const es0 = righe('SELECT valore, origine FROM esami_valori WHERE data=? AND parametro=?', [data, par])[0];
+    if (es0 && !fm.sovr.checked) return toast(`Esiste già un valore per ${par} il ${C.ddmm(C.tGiorno(data))}: ${es0.valore} (origine ${es0.origine}). Spunta la casella per sostituirlo.`, true);
+    azione(() => {
+      if (es0) S.db.run('DELETE FROM esami_valori WHERE data=? AND parametro=?', [data, par]);
+      S.db.run('INSERT OR IGNORE INTO esami_dizionario VALUES (?,?,?,?)', [par, 'Altro', fm.um.value || '', 900]);
+      const v = E.numero(val), [mn, mx] = E.limitiRif(fm.rif.value);
+      S.db.run(`INSERT INTO esami_valori (data, parametro, valore, valore_num, unita, rif, rif_min, rif_max, fuori_rif, nome_referto, sezione, origine, referto_id, note, inserito_il)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [data, par, val, v, fm.um.value, fm.rif.value, mn, mx, E.fuoriIntervallo(v, mn, mx), null, null, 'Manuale', null,
+        fm.nota.value || null, new Date().toISOString().slice(0, 19)]);
+    }, `Aggiunto ${par} = ${val} del ${C.ddmm(C.tGiorno(data))}.`);
+  };
+}
+</script>
 <script>/* Report per il medico (stesse sezioni di report_medico.py) in una finestra A4 da stampare o salvare in PDF (ReportA4).
  * I grafici sono SVG disegnati qui, con i colori scritti negli attributi, così restano uguali nella stampa. */
 'use strict';
@@ -2483,6 +2818,31 @@ function reportMedico(){
     table.nuda td{border:0;padding:0.4mm 1mm} .rigo{border-bottom:0.6pt solid #aaa;height:7mm} p.cap{font-size:7.5pt;font-style:italic;color:#444;margin:0 0 2mm}</style>`;
   ReportA4.apri({ titolo: 'Report monitoraggio - pressione, battiti, peso, terapia ed esami', sottotitolo: `Versione HTML - stampato il ${ReportA4.adesso()}`,
     piede: `Report monitoraggio - dati fino al ${C.ddmm(dFine)}`, corpo: stile + corpo.join('\n'), nomeFile: `Report_medico_${C.iso(dFine)}` });
+}
+
+/** report libero sul periodo scelto nel cruscotto (genera_pdf dell'app Streamlit, senza la sintesi AI) */
+function reportPeriodo(){
+  const [da, a] = periodo(), D = S.g.filter(r => r.t >= da && r.t <= a);
+  const ter = S.ter.filter(r => r.t >= da && r.t <= a), ev = S.ev.filter(r => r.t >= da && r.t <= a), e = ReportA4.esc;
+  const stat = (c, d = 1) => { const v = D.map(r => r[c]).filter(C.valido);
+    if (!v.length) return ['Nessun dato', 'Nessun dato nel periodo'];
+    const m = v.reduce((s, x) => s + x, 0) / v.length, sd = v.length > 1 ? Math.sqrt(v.reduce((s, x) => s + (x - m) ** 2, 0) / (v.length - 1)) : NaN;
+    const f = x => (Number.isFinite(x) ? x.toFixed(d).replace('.', ',') : 'n.d.');
+    return [`${f(m)} (± ${f(sd)})`, `Min: ${f(Math.min(...v))} | Max: ${f(Math.max(...v))}`]; };
+  const righeStat = [['Sistolica (mmHg)', 'Media sistolica', 1], ['Diastolica (mmHg)', 'Media diastolica', 1], ['Pressione differenziale (mmHg)', 'Pulse_Pressure', 1],
+    ['Peso corporeo (kg)', 'Peso [kg]', 1], ['Diuresi (ml)', 'Diuresi [ml]', 0]].map(([n, c, d]) => [e(n), ...stat(c, d).map(x => ({ html: e(x), cls: 'num' }))]);
+  const note = D.filter(r => String(r.Note ?? '').trim()).slice(-25);
+  const n0 = x => (C.valido(x) ? x.toFixed(0) : '-');
+  const corpo = `<p class="testo">Periodo: dal <b>${C.ddmm(da)}</b> al <b>${C.ddmm(a)}</b> (${D.length} giorni con misure)</p>
+    <h2>1. Riepilogo statistico (media ± deviazione standard, minimo e massimo)</h2>
+    ${ReportA4.tabella([{ t: 'Grandezza', w: '34%' }, { t: 'Media (± dev. std)', cls: 'num' }, { t: 'Minimo e massimo', cls: 'num' }], righeStat)}
+    <h2>2. Cambi di terapia ed eventi clinici</h2>
+    <p class="testo">${ter.length || ev.length ? ter.map(r => `<b>[TERAPIA]</b> ${C.ddmm(r.t)}: ${e(r.Descrizione)}`).concat(ev.map(r => `<b>[EVENTO]</b> ${C.ddmm(r.t)}: ${e(r.Descrizione_full)}`)).join('<br>')
+      : 'Nessun cambio di terapia o evento nel periodo.'}</p>
+    ${note.length ? `<h2>3. Annotazioni giornaliere registrate</h2><p class="testo">${note.map(r => `${C.ddmm(r.t)} (sist. ${n0(r['Media sistolica'])}/${n0(r['Media diastolica'])}` +
+      `${C.valido(r['Peso [kg]']) ? ', peso ' + String(r['Peso [kg]']).replace('.', ',') + ' kg' : ''}): ${e(r.Note)}`).join('<br>')}</p>` : ''}`;
+  ReportA4.apri({ titolo: 'Report monitoraggio clinico - diario pressorio', sottotitolo: `Versione HTML - stampato il ${ReportA4.adesso()}`,
+    piede: `Report del periodo ${C.ddmm(da)} - ${C.ddmm(a)}`, corpo, nomeFile: `Report_${C.iso(da).replace(/-/g, '')}_${C.iso(a).replace(/-/g, '')}` });
 }
 </script>
 </body>
