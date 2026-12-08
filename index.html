@@ -1123,7 +1123,45 @@ function estraiRighe(pagine){
   return righe;
 }
 
-/* ---------- confronto con l'archivio (esami.analizza_pdf, senza OCR) ----------
+/* ---------- OCR (come esami.py: _pagine_ocr, _unita_ocr, trova_parametro_simile, valore_plausibile) ---------- */
+/** l'OCR legge i bordi della tabella come '|' e qualche simbolo spurio */
+const pulisciOcr = pagine => pagine.map(p => p.replace(/[|£$€]/g, ' '));
+const unitaOcr = u => (u.includes('%') ? '%' : u.includes('#') ? '#x10^3/uL' : u);
+/** difflib.SequenceMatcher(None, a, b).ratio() (stringhe brevi: niente "autojunk") */
+function rapporto(a, b){
+  const b2j = new Map(); [...b].forEach((c, j) => { if (!b2j.has(c)) b2j.set(c, []); b2j.get(c).push(j); });
+  const piuLunga = (alo, ahi, blo, bhi) => { let bi = alo, bj = blo, bs = 0, j2len = new Map();
+    for (let i = alo; i < ahi; i++){ const nuovo = new Map();
+      for (const j of b2j.get(a[i]) || []){ if (j < blo) continue; if (j >= bhi) break;
+        const k = (j2len.get(j - 1) || 0) + 1; nuovo.set(j, k); if (k > bs){ bi = i - k + 1; bj = j - k + 1; bs = k; } }
+      j2len = nuovo; }
+    return [bi, bj, bs]; };
+  let M = 0; const coda = [[0, a.length, 0, b.length]];
+  while (coda.length){ const [alo, ahi, blo, bhi] = coda.pop(), [i, j, k] = piuLunga(alo, ahi, blo, bhi);
+    if (k){ M += k; if (alo < i && blo < j) coda.push([alo, i, blo, j]); if (i + k < ahi && j + k < bhi) coda.push([i + k, ahi, j + k, bhi]); } }
+  return a.length + b.length ? 2 * M / (a.length + b.length) : 1;
+}
+function parametroSimile(q, nome, contesto, soglia = 0.85){
+  const rr = q('SELECT alias, unita, parametro FROM esami_alias WHERE contesto=?', [contesto]), w = normNome(nome);
+  let best = null;
+  for (const a of new Set(rr.map(r => r.alias))){ const sc = rapporto(a, w);   // SequenceMatcher(a=candidato, b=parola)
+    if (sc >= soglia && (!best || sc > best[0] || (sc === best[0] && a > best[1]))) best = [sc, a]; }
+  if (!best) return null;
+  const c = rr.filter(r => r.alias === best[1]);
+  return c.length === 1 ? c[0].parametro : null;
+}
+function plausibile(q, par, v){
+  if (v === null) return [true, null];
+  const st = q('SELECT valore_num FROM esami_valori WHERE parametro=? AND valore_num IS NOT NULL', [par]).map(r => r.valore_num).filter(x => x && x > 0).sort((a, b) => a - b);
+  if (st.length < 3 || v <= 0) return [true, null];
+  const m = st.length % 2 ? st[(st.length - 1) / 2] : (st[st.length / 2 - 1] + st[st.length / 2]) / 2;
+  return [m / 3 <= v && v <= m * 3, m];
+}
+const RE_TESTATA_T = /(Esame|DESCRIZIONE)\s{2,}(Esito|Risultato)/i;
+/** il testo del PDF non ha risultati (scansione, o solo il timbro di firma): serve l'OCR */
+const serveOcr = pagine => pagine.reduce((a, p) => a + p.trim().length, 0) < 50 || !RE_TESTATA_T.test(pagine.join('\n'));
+
+/* ---------- confronto con l'archivio (esami.analizza_pdf) ----------
  * q(sql, parametri) -> righe (oggetti). Ritorna {info, righe:[{importa, Data, Parametro, nome, Valore, Unita, Rif, fuori, stato, contesto, sezione}]} */
 const ORIGINE_PDF = 'PDF', GIORNI_TOLLERANZA = 3;
 function valoreEsistente(q, data, par){
@@ -1137,12 +1175,13 @@ function trovaParametro(q, nome, contesto, unita){
   for (const u of [normUnita(unita), '*']){ const r = q('SELECT parametro FROM esami_alias WHERE alias=? AND contesto=? AND unita=?', [a, contesto, u])[0]; if (r) return r.parametro; }
   return null;
 }
-function analizza(q, pagine, nomeFile, hash){
-  const info = { file: nomeFile, hash, errore: null };
+function analizza(q, pagine, nomeFile, hash, ocr = false){
+  const info = { file: nomeFile, hash, errore: null, ocr };
   const gia = q('SELECT importato_il, data_prelievo FROM referti WHERE hash=?', [hash])[0];
   if (gia){ info.errore = `già importato il ${String(gia.importato_il).slice(0, 10)} (prelievo ${gia.data_prelievo})`; return { info, righe: [] }; }
   if (pagine.reduce((a, p) => a + p.trim().length, 0) < 50){
-    info.errore = 'il PDF non contiene testo (è una scansione o una foto): i valori vanno inseriti a mano, o letti con l\'app Streamlit che ha l\'OCR'; return { info, righe: [] }; }
+    info.errore = ocr ? 'scansione letta con l\'OCR ma nessun valore riconosciuto (formato non previsto o scansione poco leggibile): inserisci i valori a mano'
+      : 'il PDF non contiene testo (è una scansione o una foto): serve l\'OCR'; return { info, righe: [] }; }
   Object.assign(info, intestazione(pagine, nomeFile));
   if (info.id_lab){ const g = q('SELECT file FROM referti WHERE laboratorio=? AND id_lab=?', [info.laboratorio, info.id_lab])[0];
     if (g){ info.errore = `stesso referto (n. ${info.id_lab}) già importato da un altro file: ${g.file}`; return { info, righe: [] }; } }
@@ -1154,11 +1193,13 @@ function analizza(q, pagine, nomeFile, hash){
   const diz = Object.fromEntries(q('SELECT parametro, unita FROM esami_dizionario').map(r => [r.parametro, r.unita]));
   const ddmm = d => d.split('-').reverse().join('/');
   const righe = rr.map(r => {
+    if (ocr) r.unita = unitaOcr(r.unita);
     let par = trovaParametro(q, r.nome, r.contesto, r.unita);
+    if (par === null && ocr) par = parametroSimile(q, r.nome, r.contesto);
     const nuovo = par === null;
     if (nuovo){ par = r.nome === r.nome.toUpperCase() && /\p{L}/u.test(r.nome) ? r.nome.trim()[0] + r.nome.trim().slice(1).toLowerCase() : r.nome.trim();
       if (r.contesto === 'urine') par = 'Urine: ' + par[0].toLowerCase() + par.slice(1); }
-    const v = numero(r.valore), unita = r.unita || diz[par] || '';
+    const v = numero(r.valore), unita = ocr ? (diz[par] || r.unita) : (r.unita || diz[par] || '');
     const es = valoreEsistente(q, info.data, par);
     let importa = true, stato;
     const altra = es && es.data !== info.data ? ` del ${ddmm(es.data)}` : '';
@@ -1167,11 +1208,20 @@ function analizza(q, pagine, nomeFile, hash){
     else if (es.valore_num !== null && v !== null && Math.abs(es.valore_num - v) < 1e-9) stato = `uguale al valore ${es.origine}${altra}: verrà collegato al PDF`;
     else stato = `DIVERSO dal valore ${es.origine}${altra} (${es.valore}): verrà sostituito`;
     if (nuovo) stato = 'parametro nuovo nel dizionario · ' + stato;
+    if (ocr){
+      const [ok, med] = plausibile(q, par, v);
+      if (!ok){ stato = `VALORE IMPROBABILE (di solito circa ${gfmtPy(med)}): probabile errore di lettura · ` + stato; importa = false; }
+      else if (nuovo) importa = false;                       // nome non riconosciuto: con l'OCR spesso è una riga letta male
+      else if (stato.startsWith('DIVERSO')) importa = false; // tra Excel e OCR, nel dubbio vale l'Excel finché non controlli
+      stato = 'OCR · ' + stato;
+    }
     return { importa, Data: info.data, Parametro: par, nome: r.nome, Valore: RE_NUM.test(r.valore) ? r.valore.replace(',', '.') : r.valore,
       Unita: unita, Rif: r.rif, fuori: r.flag, stato, contesto: r.contesto, sezione: r.sezione };
   });
   return { info, righe };
 }
+
+function gfmtPy(x){ return String(Number(x.toPrecision(6))); }
 
 /* ---------- salvataggio (esami.salva_import); il PDF resta su Drive: file = percorso su Drive ---------- */
 const categoriaDaContesto = c => ({ urine: 'Urine', elettroforesi: 'Elettroforesi proteine' }[c] || 'Altro');
@@ -1204,7 +1254,7 @@ function salvaImport(q, run, info, righe, fileArchivio){
   return [n, sost];
 }
 
-return { testoLayout, normNome, normUnita, numero, limitiRif, fuoriIntervallo, intestazione, estraiRighe, valoreEsistente, analizza, salvaImport };
+return { testoLayout, normNome, normUnita, numero, limitiRif, fuoriIntervallo, intestazione, estraiRighe, pulisciOcr, rapporto, serveOcr, valoreEsistente, analizza, salvaImport };
 })();</script>
 <script>const D = (() => {
 /* Regole per archiviare visite ed esami strumentali: porting di documenti.py (app Streamlit): data, tipo e medico dal
@@ -1783,8 +1833,8 @@ function visite(el){
   const rigaNuovo = (f, k) => `<li class="nuovo"><div><b>${esc(f.name)}</b><br><span class="cap">${esc(f.percorso)} · caricato il ${new Date(f.createdTime || f.modifiedTime).toLocaleDateString('it-IT')}</span></div>
     ${motivo(f) ? `<div class="cap giallo">${esc(motivo(f))}</div>` : ''}
     <div class="file"><button data-link="${esc(f.webViewLink)}" class="apri">Apri</button>
-    ${k === 'esami' && /\.pdf$/i.test(f.name) ? `<button class="prim" data-leggi="${f.id}">Leggi i valori</button>` : ''}
-    <button class="${k === 'esami' && /\.pdf$/i.test(f.name) ? '' : 'prim'}" data-archivia="${f.id}" data-k="${k}" title="Archivia come visita o esame strumentale">Archivia${k === 'esami' ? ' come documento' : ''}</button>
+    ${k === 'esami' && /\.(pdf|jpe?g|png)$/i.test(f.name) ? `<button class="prim" data-leggi="${f.id}">Leggi i valori</button>` : ''}
+    <button class="${k === 'esami' && /\.(pdf|jpe?g|png)$/i.test(f.name) ? '' : 'prim'}" data-archivia="${f.id}" data-k="${k}" title="Archivia come visita o esame strumentale">Archivia${k === 'esami' ? ' come documento' : ''}</button>
     <button data-ignora="${f.id}" data-k="${k}" title="Non è da archiviare (doppione, file di servizio…)">Ignora</button></div><div class="formArch" id="fa_${f.id}"></div></li>`;
   el.innerHTML = `<h2>Visite ed esami</h2>
   ${drive ? `<div class="box">${!F || F.stato === 'lettura' ? 'Leggo le cartelle Visite ed Esami su Google Drive…' : `
@@ -1794,7 +1844,7 @@ function visite(el){
     ${S.ultimoAuto?.restano && !S.autoInCorso ? `<p><button id="vContinua" class="prim">Continua l'importazione (${S.ultimoAuto.restano} file)</button></p>` : ''}
     ${nuovi.visite.length ? `<h3>Nuovi in ${esc(F.visite.nome)} (${nuovi.visite.length})</h3><ul class="nuovi">${nuovi.visite.map(f => rigaNuovo(f, 'visite')).join('')}</ul>` : ''}
     ${nuovi.esami.length ? `<h3>Nuovi in ${esc(F.esami.nome)} (${nuovi.esami.length})</h3><p class="cap">Visite ed esami strumentali (ECG, ecografie…) si archiviano qui.
-      Per gli esami del sangue e delle urine "Leggi i valori" li prende dal PDF (PDF digitali del laboratorio; foto e scansioni con l'app Streamlit).</p>
+      Per gli esami del sangue e delle urine "Leggi i valori" li prende dal PDF; scansioni e foto si leggono con l'OCR (qualche secondo per pagina).</p>
       <ul class="nuovi">${nuovi.esami.map(f => rigaNuovo(f, 'esami')).join('')}</ul>` : ''}
     ${!nuovi.visite.length && !nuovi.esami.length ? '<p class="verde">Nessun file nuovo: tutto archiviato.</p>' : ''}`}</div>` : ''}
   ${auto.length ? `<details class="box" ${auto.some(a => !a.annullato && a.il >= C.iso(Date.now())) ? 'open' : ''}><summary><b>Inserimenti automatici</b> <span class="cap">(ultimi ${auto.length})</span></summary>
@@ -1851,11 +1901,11 @@ async function leggiValori(f, bottone){
   box.innerHTML = '<p class="cap">Leggo il PDF…</p>'; bottone.disabled = true;
   try {
     if (attesa) await attesa;
-    const pdf = await (await pdfjs()).getDocument({ data: await S.arch.scarica(f.id), verbosity: 0 }).promise;
-    const { info, righe: rr } = E.analizza(qDb, await E.testoLayout(pdf), f.name, f.sha256Checksum);
+    const { info, righe: rr } = await leggiReferto(f, t => { box.innerHTML = `<p class="cap">${esc(t)} (la prima volta si scarica anche il programma di lettura)</p>`; });
     if (info.errore){ box.innerHTML = `<p class="rosso">${esc(info.errore)}</p>`; return; }
     const n = rr.filter(r => r.importa).length;
     box.innerHTML = `<form class="box form valori"><p><b>${esc(info.laboratorio)}</b>${info.id_lab ? ' · referto n. ' + esc(info.id_lab) : ''}</p>
+      ${info.ocr ? '<p class="giallo"><b>Letto con l\'OCR</b> da una scansione o foto: controlla ogni valore con il referto (Apri) prima di importare. Quelli dubbi sono già senza spunta.</p>' : ''}
       <label>Data del prelievo <span class="cap">(${esc(info.fonte_data)})</span><input type="date" name="data" value="${info.data || ''}" required></label>
       <div class="scorri"><table class="tab"><tr><th>Importa</th><th>Parametro</th><th>Valore</th><th class="sotel">Unità</th><th class="sotel">Riferimento</th><th>Note</th></tr>
       ${rr.map((r, i) => `<tr class="${r.fuori ? 'fuori' : ''}"><td><input type="checkbox" name="imp${i}" ${r.importa ? 'checked' : ''}></td>
@@ -2064,6 +2114,7 @@ document.addEventListener('DOMContentLoaded', async () => {
  * Ogni inserimento è registrato nella tabella auto_import e si può annullare (il file torna tra i nuovi, da sistemare a mano). */
 'use strict';
 const AUTO_MAX = 20;                  // file elaborati per apertura (al primo avvio possono essere tanti)
+const AUTO_OCR = 4;                   // file letti con l'OCR per apertura (sul telefono ogni pagina richiede qualche secondo)
 const scarti = { get(){ try { return JSON.parse(LS.get('auto_scarti') || '{}'); } catch { return {}; } }, set(o){ LS.set('auto_scarti', JSON.stringify(o)); } };
 
 function tabelleAuto(){
@@ -2073,10 +2124,6 @@ function tabelleAuto(){
 }
 const esclusi = () => (esiste('auto_esclusi') ? new Set(righe('SELECT hash FROM auto_esclusi').map(r => r.hash)) : new Set());
 
-async function testoPdf(f){
-  const pdf = await (await pdfjs()).getDocument({ data: await S.arch.scarica(f.id), verbosity: 0 }).promise;
-  return E.testoLayout(pdf);
-}
 
 /** elabora i file nuovi; ritorna { fatti: [descrizioni], daControllare: n, restano: n } */
 async function aggiornaAutomatico(){
@@ -2088,25 +2135,35 @@ async function aggiornaAutomatico(){
   // esami prima (i referti di laboratorio), poi le visite; i più vecchi per primi
   const ordina = a => a.slice().sort((x, y) => String(x.createdTime || x.modifiedTime).localeCompare(String(y.createdTime || y.modifiedTime)));
   const coda = [...ordina(nuovi.esami.filter(candidati)).map(f => ['esami', f]), ...ordina(nuovi.visite.filter(candidati)).map(f => ['visite', f])];
-  let fatte = 0, modificato = false;
-  const testi = {};                                   // id file -> pagine (letti una volta sola)
+  let fatte = 0, modificato = false, rimandati = 0;
   const ora = () => new Date().toISOString().slice(0, 19);
   try {
     tabelleAuto();
-    // 1) referti di laboratorio
+    // 1) referti di laboratorio (PDF digitali; scansioni e foto con l'OCR, che però non si importano mai senza conferma)
+    let nOcr = 0;
     for (const [k, f] of coda.filter(c => c[0] === 'esami')){
       if (fatte >= AUTO_MAX) break;
-      if (!/\.pdf$/i.test(f.name)) continue;          // le foto le valuta il passo dei documenti
+      const pdfFile = /\.pdf$/i.test(f.name), img = /\.(jpe?g|png)$/i.test(f.name);
+      if (!pdfFile && !img) continue;
       fatte++; statoAuto(`Leggo ${f.name}…`);
-      let pag; try { pag = testi[f.id] = await testoPdf(f); } catch (e){ sc[f.sha256Checksum] = 'PDF non leggibile: ' + e.message; continue; }
-      const { info, righe: rr } = E.analizza(qDb, pag, f.name, f.sha256Checksum);
+      let res;
+      try { res = await leggiReferto(f, t => statoAuto(`${f.name}: ${t}`), nOcr < AUTO_OCR); }
+      catch (e){ sc[f.sha256Checksum] = 'file non leggibile: ' + e.message; continue; }
+      if (!res){ fatte--; rimandati++; continue; }               // serve l'OCR: alla prossima apertura
+      const { info, righe: rr } = res;
+      if (info.ocr || img) nOcr++;
       if (info.errore){
-        // nessun risultato di laboratorio: è un esame strumentale o una lettera, lo gestisce il passo dei documenti
-        if (/formato del laboratorio|un'immagine/.test(info.errore) || info.laboratorio === 'Laboratorio non riconosciuto') continue;
-        if (/non contiene testo/.test(info.errore)){ sc[f.sha256Checksum] = 'scansione o foto: valori da inserire a mano'; continue; }
-        sc[f.sha256Checksum] = info.errore; continue;
+        if (/già importato/.test(info.errore)){ sc[f.sha256Checksum] = info.errore; continue; }
+        // nessun risultato di laboratorio: per un PDF può essere un esame strumentale (passo dei documenti)
+        if (pdfFile) continue;
+        sc[f.sha256Checksum] = 'foto in ESAMI: nessun valore riconosciuto con l\'OCR, da sistemare a mano'; continue;
       }
       if (info.laboratorio === 'Laboratorio non riconosciuto'){ sc[f.sha256Checksum] = 'laboratorio non riconosciuto: controlla e importa a mano'; continue; }
+      if (info.ocr){
+        const n = rr.filter(r => r.importa).length;
+        sc[f.sha256Checksum] = `letto con l'OCR: ${n} valori su ${rr.length} pronti; controlla e importa con "Leggi i valori" (con l'OCR non si importa senza conferma)`;
+        continue;
+      }
       const dubbi = [];
       if (/nome del file/.test(info.fonte_data)) dubbi.push('data del prelievo non scritta nel referto');
       const nuoviPar = rr.filter(r => r.stato.includes('parametro nuovo')).map(r => r.nome);
@@ -2115,7 +2172,6 @@ async function aggiornaAutomatico(){
       if (diversi.length) dubbi.push('valori diversi da quelli già presenti: ' + diversi.slice(0, 4).join(', '));
       if (!rr.some(r => r.importa)) dubbi.push('nessun valore da importare');
       if (dubbi.length){ sc[f.sha256Checksum] = 'da controllare: ' + dubbi.join('; '); continue; }
-      // valori già presenti (uguali) che l'import sostituisce: si conservano per l'annullamento
       const ripr = [];
       for (const r of rr.filter(r => r.importa)){ const v = E.valoreEsistente(qDb, r.Data, String(r.Parametro).trim());
         if (v && v.origine !== 'PDF') ripr.push(righe('SELECT * FROM esami_valori WHERE id=?', [v.id])[0]); }
@@ -2131,8 +2187,7 @@ async function aggiornaAutomatico(){
     const refertiNoti = new Set(righe('SELECT hash FROM referti').map(r => r.hash));
     for (const [k, f] of coda){
       if (refertiNoti.has(f.sha256Checksum) || sc[f.sha256Checksum]) continue;
-      if (k === 'esami' && !/\.pdf$/i.test(f.name) && !/ecg|eco|holter|rx|tac|risonanz|visita|lettera|dimission/i.test(f.name + f.percorso)){
-        sc[f.sha256Checksum] = 'foto in ESAMI: se è un referto di laboratorio i valori vanno inseriti a mano'; continue; }
+      if (k === 'esami' && !/\.pdf$/i.test(f.name)) continue;      // le foto in ESAMI le ha già valutate il passo 1
       const g = D.chiaveGruppo(f, k === 'visite');
       if (!gruppi.has(g.chiave)) gruppi.set(g.chiave, { ...g, file: [], k });
       gruppi.get(g.chiave).file.push(f);
@@ -2146,13 +2201,15 @@ async function aggiornaAutomatico(){
     for (const g of gruppi.values()){
       if (fatte >= AUTO_MAX) break;
       if (!g.esistente && !D.dataDaNome(g.nomeRif)){ for (const f of g.file) sc[f.sha256Checksum] = 'data non ricavabile dal nome della cartella o del file'; continue; }
+      let rimanda = false;
       for (const f of g.file){
-        fatte++;
-        if (/\.pdf$/i.test(f.name)){ statoAuto(`Leggo ${f.name}…`);
-          try { f.pagine = testi[f.id] || await testoPdf(f); } catch { f.pagine = []; } }
-        f.testo = (f.pagine || []).map((p, i) => `--- pagina ${i + 1} ---\n` + p.split('\n').map(l => l.replace(/ {2,}/g, ' ').trim()).join('\n')).join('\n');
-        if (f.testo.replace(/--- pagina \d+ ---/g, '').trim().length < 30) f.testo = '';
+        fatte++; statoAuto(`Leggo ${f.name}…`);
+        let t; try { t = await testoDocumento(f, x => statoAuto(`${f.name}: ${x}`), nOcr < AUTO_OCR); } catch { t = { testo: '', metodo: 'lettura non riuscita' }; }
+        if (!t){ rimanda = true; break; }
+        if (t.metodo.startsWith('OCR')) nOcr++;
+        f.testo = t.testo.replace(/--- pagina \d+ ---/g, '').trim().length < 30 ? '' : t.testo; f.metodo = t.metodo;
       }
+      if (rimanda){ rimandati++; continue; }
       const p = D.proposta(g);
       let docId = g.esistente, nuovo = 0;
       if (!docId){
@@ -2168,7 +2225,7 @@ async function aggiornaAutomatico(){
         }
       }
       for (const f of g.file) S.db.run('INSERT OR IGNORE INTO documenti_file (documento_id, hash, nome_originale, file_archiviato, ruolo, metodo_lettura, testo) VALUES (?,?,?,?,?,?,?)',
-        [docId, f.sha256Checksum, f.name, null, D.ruoloFile(f.name), f.testo ? 'testo del PDF (pagina web)' : 'su Google Drive (testo non letto)', f.testo || null]);
+        [docId, f.sha256Checksum, f.name, null, D.ruoloFile(f.name), f.testo ? f.metodo : 'su Google Drive (testo non letto)', f.testo || null]);
       const d = righe('SELECT data, tipo FROM documenti WHERE id=?', [docId])[0];
       const descr = nuovo ? `${d.tipo} del ${C.ddmm(C.tGiorno(d.data))}` + (p.conclusioni ? ' (con conclusioni)' : '') + (g.file.length > 1 ? ` · ${g.file.length} file` : '')
         : `${g.file.length} file aggiunti a: ${d.tipo} del ${C.ddmm(C.tGiorno(d.data))}`;
@@ -2182,6 +2239,7 @@ async function aggiornaAutomatico(){
   finally { S.autoInCorso = false; statoAuto(''); }
   const restanti = fileNuovi(), sc2 = scarti.get(), es2 = esclusi();
   const resto = [...restanti.visite, ...restanti.esami].filter(f => !sc2[f.sha256Checksum] && !es2.has(f.sha256Checksum)).length;
+  void rimandati;
   S.ultimoAuto = { fatti, restano: resto };
   if (fatti.length) toast(`Aggiornato dal Drive: ${fatti.length} ${fatti.length === 1 ? 'inserimento' : 'inserimenti'}` + (resto ? ` (altri ${resto} alla prossima apertura)` : '') + '.');
   if (S.scheda === 'visite') disegna();
@@ -2205,6 +2263,88 @@ function annullaAuto(id){
   }
   for (const h of hash) S.db.run('INSERT OR REPLACE INTO auto_esclusi VALUES (?,?,?)', [h, 'inserimento automatico annullato', new Date().toISOString().slice(0, 19)]);
   S.db.run('UPDATE auto_import SET annullato=1 WHERE id=?', [id]);
+}
+</script>
+<script>/* OCR nel browser con Tesseract (tesseract.js 5, modello italiano), come ocr.py dell'app Streamlit:
+ * pagine dei PDF disegnate a 300 dpi (lato massimo 3500 px), "--psm 6 + preserve_interword_spaces" per le tabelle dei
+ * referti di laboratorio (colonne mantenute), "--psm 3" per le lettere delle visite. I file di Tesseract (circa 6 MB) stanno
+ * nella cartella ocr/ accanto alla pagina e si scaricano solo la prima volta che serve l'OCR (poi restano nella cache). */
+'use strict';
+const OCR_DPI = 300, OCR_LATO_MAX = 3500;
+let _tess = null, _worker = null, _modo = null;
+function caricaScript(src){ return new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok;
+  s.onerror = () => ko(new Error("file dell'OCR non raggiungibile (serve la pagina online e la connessione)")); document.head.append(s); }); }
+async function workerOcr(layout){
+  const base = new URL('ocr/', location.href).href;
+  if (!_tess){ if (location.protocol === 'file:') throw new Error("l'OCR funziona dalla pagina online, non aperta come file");
+    await caricaScript(base + 'tesseract.min.js'); _tess = window.Tesseract; }
+  if (!_worker) _worker = await _tess.createWorker('ita', 1, { workerPath: base + 'worker.min.js', corePath: base, langPath: base, gzip: true });
+  const modo = layout ? 'layout' : 'testo';
+  if (_modo !== modo){
+    await _worker.setParameters(layout ? { tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' } : { tessedit_pageseg_mode: '3', preserve_interword_spaces: '0' });
+    _modo = modo;
+  }
+  return _worker;
+}
+const parole = t => (t.match(/[A-Za-zÀ-ÿ]{4,}/g) || []).length;
+/** testo di ogni pagina di un PDF letto con l'OCR */
+async function ocrPdf(bytes, layout, avanz){
+  const pdf = await (await pdfjs()).getDocument({ data: bytes.slice(), verbosity: 0 }).promise, w = await workerOcr(layout), out = [];
+  for (let n = 1; n <= pdf.numPages; n++){
+    avanz?.(`OCR pagina ${n} di ${pdf.numPages}…`);
+    const pg = await pdf.getPage(n), v0 = pg.getViewport({ scale: 1 });
+    const scala = Math.min(OCR_DPI / 72, OCR_LATO_MAX / Math.max(v0.width, v0.height)), v = pg.getViewport({ scale: scala });
+    const cv = document.createElement('canvas'); cv.width = Math.round(v.width); cv.height = Math.round(v.height);
+    const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
+    await pg.render({ canvasContext: cx, viewport: v }).promise;
+    out.push((await w.recognize(cv)).data.text);
+    cv.width = cv.height = 0;
+  }
+  return out;
+}
+/** testo di una foto (JPG/PNG); le foto enormi del telefono si riducono a 3500 px come in Streamlit */
+async function ocrImmagine(bytes, layout, avanz){
+  avanz?.('OCR della foto…');
+  const bmp = await createImageBitmap(new Blob([bytes]), { imageOrientation: 'from-image' });
+  const f = Math.min(1, OCR_LATO_MAX / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * f); cv.height = Math.round(bmp.height * f);
+  cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+  const t = (await (await workerOcr(layout)).recognize(cv)).data.text; cv.width = cv.height = 0;
+  return [t];
+}
+
+/** lettura di un referto di laboratorio come esami.analizza_pdf: testo del PDF, e se non ha risultati OCR in modo tabella.
+ *  Il testo letto con l'OCR resta in memoria nel browser (IndexedDB): non si rilegge a ogni apertura.
+ *  permettiOcr=false: se serve l'OCR ritorna null (lo si fa a un'apertura successiva) */
+async function leggiReferto(f, avanz, permettiOcr = true){
+  const bytes = await S.arch.scarica(f.id), pdfFile = /\.pdf$/i.test(f.name);
+  let pagine = pdfFile ? await E.testoLayout(await (await pdfjs()).getDocument({ data: bytes.slice(), verbosity: 0 }).promise) : [''];
+  let ocr = false;
+  if (E.serveOcr(pagine)){
+    let p = await leggiRicordo('ocrL:' + f.sha256Checksum);
+    if (!p){ if (!permettiOcr) return null;
+      p = E.pulisciOcr(pdfFile ? await ocrPdf(bytes, true, avanz) : await ocrImmagine(bytes, true, avanz)); salvaRicordo('ocrL:' + f.sha256Checksum, p); }
+    if (/(Esame|DESCRIZIONE)\s{2,}(Esito|Risultato)/i.test(p.join('\n')) || E.estraiRighe(p).length){ pagine = p; ocr = true; }
+    else if (!pdfFile) pagine = p;
+  }
+  return E.analizza(qDb, pagine, f.name, f.sha256Checksum, ocr);
+}
+/** testo di una visita o di un esame strumentale (come testo_da_cache_o_ocr): testo del PDF, OCR se la pagina è un'immagine */
+async function testoDocumento(f, avanz, permettiOcr = true){
+  const giaLetto = await leggiRicordo('ocrT:' + f.sha256Checksum);
+  if (giaLetto) return { testo: giaLetto, metodo: 'OCR (pagina web)' };
+  const bytes = await S.arch.scarica(f.id);
+  if (/\.(jpe?g|png)$/i.test(f.name)){ if (!permettiOcr) return null;
+    const t = (await ocrImmagine(bytes, false, avanz))[0]; salvaRicordo('ocrT:' + f.sha256Checksum, t); return { testo: t, metodo: 'OCR (pagina web)' }; }
+  if (!/\.pdf$/i.test(f.name)) return { testo: '', metodo: 'su Google Drive (testo non letto)' };
+  const pdf = await (await pdfjs()).getDocument({ data: bytes.slice(), verbosity: 0 }).promise;
+  const pag = await E.testoLayout(pdf);
+  if (pag.reduce((a, p) => a + p.trim().length, 0) >= 50 * pag.length)
+    return { testo: pag.map((p, i) => `--- pagina ${i + 1} ---\n` + p.split('\n').map(l => l.replace(/ {2,}/g, ' ').trim()).join('\n')).join('\n'), metodo: 'testo del PDF (pagina web)' };
+  if (!permettiOcr) return null;
+  const t = (await ocrPdf(bytes, false, avanz)).map((p, i) => `--- pagina ${i + 1} ---\n` + p).join('\n');
+  salvaRicordo('ocrT:' + f.sha256Checksum, t);
+  return { testo: t, metodo: 'OCR (pagina web)' };
 }
 </script>
 <script>/* Report per il medico (stesse sezioni di report_medico.py) in una finestra A4 da stampare o salvare in PDF (ReportA4).
