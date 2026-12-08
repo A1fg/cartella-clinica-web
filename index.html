@@ -958,7 +958,12 @@ class ArchivioDrive {
     return nuovo ? nb : '';
   }
   /** cartelle con un certo nome (es. Visite, Esami): [{id, name}] */
-  async cartelleNome(nome){ return this.cerca(`name='${nome.replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.folder'`, 'id,name,modifiedTime'); }
+  async cartelleNome(nome){
+    // il nome su Drive può essere scritto in maiuscolo o minuscolo (es. VISITE, Visite, visite)
+    const v = [...new Set([nome, nome.toUpperCase(), nome.toLowerCase(), nome[0].toUpperCase() + nome.slice(1).toLowerCase()])];
+    const q = '(' + v.map(x => `name='${x.replace(/'/g, "\\'")}'`).join(' or ') + ")";
+    return this.cerca(`${q} and mimeType='application/vnd.google-apps.folder'`, 'id,name,modifiedTime');
+  }
   /** tutti i file di una cartella e delle sue sottocartelle, con il percorso e l'impronta SHA-256 (per riconoscerli nel database) */
   async elencoRicorsivo(idRadice, nomeRadice){
     const out = [], coda = [[idRadice, nomeRadice]];
@@ -1314,7 +1319,7 @@ async function caricaFonti(){
     if (!sc){ const n = parseInt(prompt(`Su Drive ci sono ${c.length} cartelle "${nome}". Quale contiene ${k === 'visite' ? 'le visite' : 'gli esami'}?\n` +
       c.map((x, i) => `${i + 1}) modificata il ${new Date(x.modifiedTime).toLocaleDateString('it-IT')}`).join('\n'), '1'), 10); sc = c[(n || 1) - 1] || c[0]; }
     LS.set('cart_' + k, sc.id);
-    out[k] = { nome, id: sc.id, file: await S.arch.elencoRicorsivo(sc.id, nome) };
+    out[k] = { nome: sc.name, id: sc.id, file: await S.arch.elencoRicorsivo(sc.id, sc.name) };
   }
   S.fonti = out;
   if (S.scheda === 'visite') disegna();
