@@ -1618,8 +1618,9 @@ function disegna(){
 /* =============================================================== grafici Plotly */
 const LAY = (extra = {}) => { const tel = TELEFONO(), l = Object.assign({ template: 'plotly_white', margin: { l: 50, r: 20, t: 46, b: 40 }, hovermode: 'closest',
   separators: ',.', font: { family: 'system-ui, Segoe UI, Arial', size: 12 }, legend: { orientation: 'h', y: -0.18 } }, extra);
-  if (tel){ l.dragmode = false; l.margin = { l: 38, r: 10, t: 40, b: 30 }; l.height = Math.min(l.height || 360, extra.altezzaTel || 340);
-    l.title = typeof l.title === 'string' ? { text: l.title, font: { size: 13 } } : l.title; l.legend = { orientation: 'h', y: -0.25, font: { size: 10 } }; }
+  if (tel){ l.dragmode = false; l.margin = { l: 38, r: 10, t: Math.max(40, extra.margin?.t ?? 0), b: 30 }; l.height = Math.min(l.height || 360, extra.altezzaTel || 340);
+    l.title = typeof l.title === 'string' ? { text: l.title, font: { size: 13 } } : l.title;
+    if (l.title && l.title.x === undefined) Object.assign(l.title, { x: 0.01, xanchor: 'left' }); l.legend = { orientation: 'h', y: -0.25, font: { size: 10 } }; }
   delete l.altezzaTel; return l; };
 const CFG = { responsive: true, displaylogo: false, locale: 'it' };
 // date dei grafici in italiano (Plotly basic non contiene le lingue)
@@ -2595,16 +2596,39 @@ function esAndamento(c, es){
     const s = tutti.filter(r => r.Parametro === p).sort((a, b) => a.t - b.t); if (!s.length) return;
     const ultimo = k => { for (let j = s.length - 1; j >= 0; j--) if (s[j][k] !== null && s[j][k] !== undefined && !Number.isNaN(s[j][k]) && s[j][k] !== '') return s[j][k]; return null; };
     const mn = ultimo('Rif. min'), mx = ultimo('Rif. max'), um = ultimo('Unità') || '';
-    const forme = [];
-    if (mn !== null) forme.push(oriz(mn, '#2a9d8f', 'dash', 0.9));
-    if (mx !== null && (mx > 0 || mn === 0)) forme.push(oriz(mx, '#d62828', 'dash', 0.9));
+    const forme = [], note = [], usaMx = mx !== null && (mx > 0 || mn === 0);
+    const ax = asseEsame(s.map(r => r['Valore num.']), mn, usaMx ? mx : null);
+    if (mn !== null){ if (ax.dentro.includes(mn)) forme.push(oriz(mn, '#2a9d8f', 'dash', 0.9)); else note.push(notaRif(`rif. min ${fmtN(mn)}`, mn < ax.range[0], '#2a9d8f')); }
+    if (usaMx){ if (ax.dentro.includes(mx)) forme.push(oriz(mx, '#d62828', 'dash', 0.9)); else note.push(notaRif(`rif. max ${fmtN(mx)}`, mx < ax.range[0], '#d62828')); }
+    const tit = titoloGrafico(p, um);
     Plotly.newPlot('gEs' + i, [{ x: s.map(r => C.iso(r.t)), y: s.map(r => r['Valore num.']), mode: 'lines+markers', line: { color: '#457b9d', width: 2 },
       marker: { size: 9, color: s.map(r => (r['Fuori rif.'] === 1 ? '#d62828' : '#2a9d8f')), symbol: s.map(r => (r.Origine === 'PDF' ? 'diamond' : 'circle')) },
       customdata: s.map(r => [r.Valore ?? '', r.Origine ?? '', r['Valori rif.'] ?? '']),
       hovertemplate: `%{x|%d/%m/%Y}<br><b>%{customdata[0]} ${esc(um)}</b><br>rif. %{customdata[2]}<br>origine: %{customdata[1]}<extra></extra>` }],
-    LAY({ title: `<b>${esc(p)}</b> ${um ? '[' + esc(um) + ']' : ''}`, height: 280, altezzaTel: 260, showlegend: false, margin: { l: 40, r: 15, t: 40, b: 30 }, shapes: forme }), CFG);
+    LAY({ title: tit, height: 290 + (tit.text.includes('<br>') ? 16 : 0), altezzaTel: 270 + (tit.text.includes('<br>') ? 16 : 0), showlegend: false,
+      margin: { l: 44, r: 12, t: tit.text.includes('<br>') ? 58 : 40, b: 30 }, shapes: forme, annotations: note,
+      yaxis: { range: ax.range, nticks: 6, automargin: true, fixedrange: true }, xaxis: { nticks: 5, automargin: true } }), CFG_ES);
   });
 }
+/** asse verticale sui valori: i limiti di riferimento entrano solo se vicini ai valori (entro un'ampiezza dei dati),
+ *  altrimenti restano scritti nell'angolo; così piccole variazioni non diventano una riga piatta */
+function asseEsame(v, mn, mx){
+  const lo = Math.min(...v), hi = Math.max(...v), amp = hi - lo || Math.abs(hi) * 0.1 || 1;
+  const dentro = [mn, mx].filter(r => r !== null && r >= lo - amp && r <= hi + amp);
+  let a = Math.min(lo, ...dentro), b = Math.max(hi, ...dentro); const m = (b - a || amp) * 0.12;
+  a -= m; b += m; if (lo >= 0 && a < 0) a = 0;
+  return { range: [a, b], dentro };
+}
+const fmtN = x => String(Number(Number(x).toPrecision(4))).replace('.', ',');
+const notaRif = (t, sotto, col) => ({ xref: 'paper', yref: 'paper', x: 1, y: sotto ? 0 : 1, xanchor: 'right', yanchor: sotto ? 'bottom' : 'top',
+  text: `${t} ${sotto ? '↓' : '↑'}`, showarrow: false, font: { size: 10, color: col }, bgcolor: 'rgba(255,255,255,0.8)' });
+/** titolo in alto a sinistra, nome lungo su due righe */
+function titoloGrafico(p, um){
+  const max = TELEFONO() ? 30 : 42; let t = esc(p);
+  if (p.length > max){ const i = p.lastIndexOf(' ', max); if (i > 8) t = esc(p.slice(0, i)) + '<br>' + esc(p.slice(i + 1)); }
+  return { text: `<b>${t}</b>${um ? ` <span style="font-size:11px;color:#666">[${esc(um)}]</span>` : ''}`, x: 0.01, xanchor: 'left', y: 0.97, yanchor: 'top', font: { size: 13 } };
+}
+const CFG_ES = Object.assign({}, CFG, { displayModeBar: false });
 function esAnalisi(c, es){
   const an = A.andamentoParametri(es), sg = A.segnali(an), co = A.correlazioni(es, S.g);
   const pct = x => (x === null ? '' : (x * 100).toFixed(0) + '%');
