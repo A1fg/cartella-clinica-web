@@ -2634,10 +2634,10 @@ function esArchivio(c, es){
   c.innerHTML = `<div class="box riga filtri-doc">${sel('faAnno', S.fa.anno, anni, 'Tutti gli anni')}${sel('faCat', S.fa.cat, cats, 'Tutte le categorie')}
       ${sel('faOri', S.fa.ori, ['PDF', 'Excel', 'Manuale', 'Documento'], 'Tutte le origini')}<label><input type="checkbox" id="faFuori" ${S.fa.fuori ? 'checked' : ''}> Solo fuori riferimento</label>
       <span class="cap">${t.length} valori</span></div>
-    <div class="scorri alta"><table class="tab"><tr><th></th><th>Data</th><th>Parametro</th><th>Valore</th><th class="sotel">Unità</th><th class="sotel">Riferimento</th><th>Origine</th><th class="sotel">Laboratorio</th></tr>
+    <div class="scorri alta"><table class="tab"><tr><th></th><th>Data</th><th>Parametro</th><th>Valore</th><th class="sotel">Unità</th><th class="sotel">Riferimento</th><th>Origine</th><th class="sotel">Laboratorio</th><th></th></tr>
     ${t.slice(0, 1500).map(r => `<tr><td><input type="checkbox" data-del="${r.id}"></td><td>${C.ddmm(r.t, 2)}</td><td>${esc(r.Parametro)}</td>
       <td class="n ${r['Fuori rif.'] === 1 ? 'rosso' : ''}">${esc(r.Valore)}${r['Fuori rif.'] === 1 ? ' ⚠' : ''}</td><td class="sotel">${esc(r['Unità'] || '')}</td>
-      <td class="sotel">${esc(r['Valori rif.'] || '')}</td><td>${esc(r.Origine || '')}</td><td class="sotel">${esc(r.Laboratorio || '')}</td></tr>`).join('')}</table></div>
+      <td class="sotel">${esc(r['Valori rif.'] || '')}</td><td>${esc(r.Origine || '')}</td><td class="sotel">${esc(r.Laboratorio || '')}</td><td><button data-mod="${r.id}" title="Correggi il valore">✎</button></td></tr>`).join('')}</table></div>
     ${t.length > 1500 ? '<p class="cap">Mostrati i primi 1500: usa i filtri.</p>' : ''}
     <p><button id="faElimina" class="ko" disabled>Elimina i valori selezionati</button></p>`;
   $('#faAnno').onchange = e => { S.fa.anno = e.target.value; disegna(); };
@@ -2646,6 +2646,14 @@ function esArchivio(c, es){
   $('#faFuori').onchange = e => { S.fa.fuori = e.target.checked; disegna(); };
   const scelti = () => [...c.querySelectorAll('[data-del]:checked')].map(x => +x.dataset.del);
   c.querySelectorAll('[data-del]').forEach(x => x.onchange = () => { const n = scelti().length; $('#faElimina').disabled = !n; $('#faElimina').textContent = n ? `Elimina ${n} valori` : 'Elimina i valori selezionati'; });
+  c.querySelectorAll('[data-mod]').forEach(b => b.onclick = () => {
+    const r = es.find(x => x.id === +b.dataset.mod); if (!r) return;
+    const nuovo = prompt(`${r.Parametro} del ${C.ddmm(r.t)}: valore corretto (oggi ${r.Valore}${r['Unità'] ? ' ' + r['Unità'] : ''})`, r.Valore);
+    if (nuovo === null || !nuovo.trim() || nuovo.trim() === String(r.Valore)) return;
+    const val = nuovo.trim().replace(',', '.'), v = E.numero(val), mn = C.valido(r['Rif. min']) ? r['Rif. min'] : null, mx = C.valido(r['Rif. max']) ? r['Rif. max'] : null;
+    azione(() => S.db.run('UPDATE esami_valori SET valore=?, valore_num=?, fuori_rif=?, note=? WHERE id=?',
+      [val, v, E.fuoriIntervallo(v, mn, mx), (r.Note ? r.Note + '; ' : '') + `corretto a mano il ${C.ddmm(Date.now())} (era ${r.Valore})`, r.id]), `${r.Parametro} corretto: ${val}.`);
+  });
   $('#faElimina').onclick = () => { const ids = scelti(); if (ids.length && confirm(`Eliminare definitivamente ${ids.length} valori?`))
     azione(() => { for (const id of ids) S.db.run('DELETE FROM esami_valori WHERE id=?', [id]); }, `${ids.length} valori eliminati.`); };
 }
