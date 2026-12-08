@@ -102,6 +102,7 @@ form.valori input[name^=par] { width: 100%; min-width: 140px; } form.valori tr.f
 form.valori td input { padding: 4px 6px; font: inherit; border: 1px solid #b8c2cf; border-radius: 4px; }
 form.valori input[name^=val] { width: 5em; min-width: 5em; }
 @media (max-width: 700px) { form.valori input[name^=par] { min-width: 120px; } form.valori td.cap { font-size: 11px; } }
+ul.auto li { margin: 4px 0; } ul.auto li.annullato { color: #888; text-decoration: line-through; } ul.auto button { padding: 2px 8px; font-size: 12px; }
 </style>
 </head>
 <body>
@@ -1205,6 +1206,144 @@ function salvaImport(q, run, info, righe, fileArchivio){
 
 return { testoLayout, normNome, normUnita, numero, limitiRif, fuoriIntervallo, intestazione, estraiRighe, valoreEsistente, analizza, salvaImport };
 })();</script>
+<script>const D = (() => {
+/* Regole per archiviare visite ed esami strumentali: porting di documenti.py (app Streamlit): data, tipo e medico dal
+ * nome della cartella o del file, struttura, conclusioni / indicazioni / terapia / prossimo controllo dal testo,
+ * misure strumentali (FE, PAPs, TAPSE, Holter). Verificato con verifica/confronta_documenti.mjs. */
+
+const MISURE = [['FE ventricolo sinistro', '%'], ['PAPs (pressione polmonare)', 'mmHg'], ['TAPSE', 'mm'], ['Atrio sinistro (diametro)', 'mm'],
+  ['Ventricolo sinistro DTD', 'mm'], ['Holter: FC media', 'bpm'], ['Holter: FC minima', 'bpm'], ['Holter: FC massima', 'bpm'],
+  ['Holter: extrasistoli ventricolari', 'n'], ['Holter: extrasistoli sopraventricolari', 'n'], ['Rene destro (diametro)', 'cm'], ['Rene sinistro (diametro)', 'cm']];
+
+function dataDaNome(nome){
+  for (const [re, ord] of [[/(?<!\d)(20\d{2})[_\-.](\d{1,2})[_\-.](\d{1,2})(?!\d)/, 'ymd'], [/(?<!\d)(\d{1,2})[_\-.](\d{1,2})[_\-.](20\d{2})(?!\d)/, 'dmy']]){
+    const m = re.exec(nome); if (!m) continue;           // come Python: solo la prima occorrenza di ogni schema
+    const [a, b, c] = m.slice(1).map(Number), [y, mo, d] = ord === 'ymd' ? [a, b, c] : [c, b, a];
+    const t = new Date(Date.UTC(y, mo - 1, d));
+    if (t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d) return t.toISOString().slice(0, 10);
+  }
+  return null;
+}
+function ruoloFile(nome){
+  const n = nome.toLowerCase(), est = n.split('.').pop();
+  if (['m4a', 'mp3', 'wav', 'ogg', 'aac'].includes(est)) return 'audio';
+  if (n.includes('prescri')) return 'prescrizione';
+  if (/\becg\b/.test(n.replace(/[_\-.]/g, ' '))) return 'ECG';
+  if (est === 'docx' || n.includes('note')) return 'nota';
+  return 'referto';
+}
+function tipoDaNome(nome, madre = ''){
+  const u = (nome + ' ' + madre).toUpperCase();
+  if (u.includes('HOLTER')) return [/\d\s*GG|GIORNI/.test(u) && !/\b1\s*G\b/.test(u) ? 'Holter più giorni' : 'Holter 24 ore', 'Cardiologia'];
+  if (/CORONA?R?O?GRAFIA|CORONOGRAFIA|ANGIOGRAFIA CORONAR/.test(u)) return ['Coronarografia', 'Cardiologia'];
+  if (u.includes('ECOCARDIO')) return ['Ecocardiogramma', 'Cardiologia'];
+  if (u.includes('RISONANZA') || /\bRMN?\b/.test(u)) return ['Risonanza magnetica', u.includes('CUORE') ? 'Cardiologia' : 'Radiologia'];
+  if (/\bTAC\b/.test(u)) return ['TAC', u.includes('CUORE') ? 'Cardiologia' : 'Radiologia'];
+  if (u.includes('ECOGRAFIA') || u.includes('ECOADDOME') || u.includes('ECO ADDOME')) return ['Ecografia', 'Radiologia'];
+  if (u.includes('GASTRODUODENO') || u.includes('EGDS') || u.includes('GASTROSCOPIA')) return ['Gastroscopia (EGDS)', 'Gastroenterologia'];
+  if (u.includes('COLONSCOPIA') || u.includes('PANCOLOSCOPIA')) return ['Colonscopia', 'Gastroenterologia'];
+  if (u.includes('UROLOG')) return ['Visita urologica', 'Urologia'];
+  if (u.includes('NEFR')) return ['Visita nefrologica', 'Nefrologia'];
+  if (u.includes('CARD') || u.includes('CADIO')) return ['Visita cardiologica', 'Cardiologia'];
+  return ['Altro esame', 'Altra'];
+}
+const NON_MEDICO = new Set(['CARD', 'NEFR', 'NEFROLOGICA', 'CARDIOLOGICA', 'HOLTER', '7GG', '1G', 'ECO', 'VIA', 'PINTOR', 'AMBUL', 'SCOMPENSO',
+  'AMBUL.SCOMPENSO', 'DALL', 'OSPEDALE', 'DALL_OSPEDALE']);
+const isUpper = p => p === p.toUpperCase() && p !== p.toLowerCase();
+const title = p => p.toLowerCase().replace(/(^|[^\p{L}])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
+function medicoDaCartella(nome){
+  const resto = nome.replace(/^[\d_\-. ]+/, '');
+  const parti = resto.split(/[-_]/).map(p => p.trim()).filter(p => p);
+  return parti.filter(p => !p.toUpperCase().split(/[ .]+/).some(x => NON_MEDICO.has(x)) && !/\d/.test(p) && isUpper(p) && p.length >= 3).map(title).join(' / ');
+}
+function struttura(testo){
+  const t = testo.toUpperCase();
+  for (const [k, n] of [['DON GNOCCHI', 'Fondazione Don Gnocchi'], ['OSPEDALIERO', 'AOU Parma'], ['UNIVERSITÀ DI PARMA', 'AOU Parma'], ['VALPARMA', 'Valparma Hospital'],
+    ['PARMAHOSPITAL', 'Valparma Hospital'], ['BORGOTARO', 'AUSL Parma (Borgotaro)'], ['S.ORSOLA', 'Nuovo S. Orsola'], ['PICCOLE FIGLIE', 'Piccole Figlie Hospital'],
+    ['CITTA DI PARMA', 'Casa di Cura Città di Parma'], ['CITTÀ DI PARMA', 'Casa di Cura Città di Parma']]) if (t.includes(k)) return n;
+  return '';
+}
+
+const FINE_SEZIONE = /(?:\n\s*(?:(?:terapia|si consiglia|consigli|indicazioni|prossim|programma|cordiali|distinti|il medico|il cardiologo|il direttore|il responsabile|il dirigente|firma|dott|dr|prof|referto firmato|pag|pagina)\b|---))/i;
+const PIEDE = /--- pagina \d+ ---|Per ogni informazione|Polo Archivistico|\bParer\b|\bPag\.?\s*\d+\s*di\s*\d+|Via Gramsci|T\.\s*\+39|Azienda Ospedaliero|conservato presso|Documento informatico/i;
+function tagliaPiede(t){ const m = PIEDE.exec(t); return m ? t.slice(0, t.lastIndexOf('\n', m.index - 1) + 1) : t; }
+// strip() di Python: toglie gli spazi bianchi alle estremità
+const strip = s => s.replace(/^\s+|\s+$/g, '');
+function sezione(testo, intestazioni, maxCar = 700){
+  const m = new RegExp(String.raw`(?:^|\n)\s*(?:` + intestazioni + String.raw`)\s*[:.\-]?\s*`, 'i').exec(testo);
+  if (!m) return '';
+  const fine = m.index + m[0].length;
+  let resto = testo.slice(fine, fine + 2500);
+  const f = FINE_SEZIONE.exec(resto);
+  if (f && f.index > 20) resto = resto.slice(0, f.index);
+  resto = tagliaPiede(resto);
+  resto = strip(resto.replace(/[ \t]+/g, ' '));
+  resto = resto.replace(/\n{2,}/g, '\n');
+  return strip(resto.slice(0, maxCar));
+}
+const NUMERI = { un: 1, uno: 1, una: 1, due: 2, tre: 3, quattro: 4, cinque: 5, sei: 6, otto: 8, dodici: 12, nove: 9, dieci: 10 };
+function prossimoControllo(testo, dataDoc){
+  const m = /((?:controllo|rivalutazione|follow[\s-]?up|rivedere|rivedr|visita|ricontroll)[^.\n]{0,70}?\b(?:tra|fra|a|entro|dopo)\s+(?:circa\s+)?(\d{1,2}|un[oa]?|due|tre|quattro|cinque|sei|otto|nove|dieci|dodici)\s*(mesi|mese|settimane|settimana|anni|anno))/i.exec(testo);
+  if (!m) return [null, ''];
+  let n = m[2].toLowerCase(); n = /^\d+$/.test(n) ? parseInt(n, 10) : (NUMERI[n] || 0);
+  const u = m[3].toLowerCase(), giorni = n * (u.startsWith('mes') ? 30.44 : u.startsWith('settim') ? 7 : 365.25);
+  const frase = strip(m[1].replace(/\s+/g, ' '));
+  if (!dataDoc || !n) return [null, frase];
+  const t = Date.parse(dataDoc + 'T00:00:00Z') + roundHalfEven(giorni) * 86400000;
+  return [new Date(t).toISOString().slice(0, 10), frase];
+}
+function roundHalfEven(x){ const f = Math.floor(x), d = x - f; return d > 0.5 ? f + 1 : d < 0.5 ? f : (f % 2 === 0 ? f : f + 1); }
+function misureDaTesto(testo, tipo){
+  const out = [];
+  if (tipo === 'Ecocardiogramma' || tipo === 'Risonanza magnetica'){
+    let m = /\bF\.?\s?E\.?\s*(?:VS|del VS|sinistra)?\s*[:=]?\s*(?:a|di|del|circa|pari a)?\s*(\d{2})\s*(?:[-–/]\s*(\d{2}))?\s*%/.exec(testo);
+    if (m) out.push(['FE ventricolo sinistro', m[2] ? (+m[1] + +m[2]) / 2 : +m[1], strip(m[0])]);
+    m = /PAPS?\s*(?:stimata)?\s*(?:a|di|=|:)?\s*(\d{2})\s*mm/i.exec(testo); if (m) out.push(['PAPs (pressione polmonare)', +m[1], strip(m[0])]);
+    m = /TAPSE\s*[:=]?\s*(\d{2})\s*mm/i.exec(testo); if (m) out.push(['TAPSE', +m[1], strip(m[0])]);
+  }
+  if (tipo.startsWith('Holter')){
+    for (const [nome, re] of [['Holter: FC media', /FC media\s*(\d{2,3})/i], ['Holter: FC minima', /FC min\w*\s*(\d{2,3})/i], ['Holter: FC massima', /FC max\w*\s*(\d{2,3})\s*bpm/i],
+      ['Holter: extrasistoli ventricolari', /\bVEB\s*\(\s*(\d+)\s*\)/i], ['Holter: extrasistoli sopraventricolari', /\bSVEB\s*\(?\s*(\d+)/i]]){
+      const m = re.exec(testo); if (m) out.push([nome, parseInt(m[1], 10), strip(m[0])]);
+    }
+  }
+  return out;
+}
+function campiDaTesto(testo, dataDoc){
+  const [pc, frase] = prossimoControllo(testo, dataDoc);
+  return { conclusioni: sezione(testo, 'conclusioni|conclusione|in conclusione|giudizio diagnostico|diagnosi|in sintesi'),
+    indicazioni: sezione(testo, 'si consiglia|consigli|indicazioni|programma|si prescrive|si suggerisce'),
+    terapia: sezione(testo, 'terapia consigliata|terapia domiciliare|terapia in atto|terapia attuale|terapia', 900),
+    prossimo_controllo: pc, prossimo_controllo_testo: frase };
+}
+
+/** raggruppa i file nuovi come proponi_da_cartelle: in VISITE una sottocartella = una visita; altrove (e file sciolti)
+ *  stesso percorso + data + titolo = un documento (es. PDF e foto dello stesso esame). f: {name, percorso} con percorso = 'VISITE/sotto/...' */
+function chiaveGruppo(f, visite){
+  const parti = f.percorso.split('/'), radice = parti[0], rel = parti.slice(1).join('/') || '.';
+  if (visite && rel !== '.') return { chiave: `${radice}/${parti[1]}`, nomeRif: parti[1], rel, visite: true };
+  const d = dataDaNome(f.name) || '';
+  const tit = f.name.replace(/\.[^.]+$/, '').replace(/^[\d_\-. ]+/, '').replace(/^[ \-_]+|[ \-_]+$/g, '').toUpperCase();
+  return { chiave: `${radice}/${rel}/${d}/${tit}`, nomeRif: f.name, rel, visite: false };
+}
+/** campi del documento da un gruppo di file con il loro testo (come proponi_da_cartelle) */
+function proposta(g){
+  const avvisi = [], dataDoc = dataDaNome(g.nomeRif);
+  if (g.visite){ const df = new Set(g.file.filter(f => ruoloFile(f.name) === 'referto').map(f => dataDaNome(f.name)).filter(d => d && d !== dataDoc));
+    if (df.size) avvisi.push('data diversa nel nome del file: ' + [...df].sort().join(', ')); }
+  let [tipo, spec] = tipoDaNome(g.nomeRif, g.visite ? '' : (g.rel === '.' ? '.' : g.rel));
+  if (tipo === 'Altro esame') [tipo, spec] = tipoDaNome(g.file.filter(f => ruoloFile(f.name) === 'referto').map(f => f.name).join(' '), '');
+  const testo = g.file.filter(f => ruoloFile(f.name) === 'referto').map(f => f.testo || '').join('\n\n');
+  const campi = campiDaTesto(testo, dataDoc);
+  if (!testo.trim()) avvisi.push('nessun testo leggibile (scansione, foto o scritto a mano): conclusioni da inserire a mano');
+  let titolo = g.visite ? g.nomeRif : g.nomeRif.replace(/\.[^.]+$/, '');
+  titolo = titolo.replace(/^[\d_\-. ]+/, '').replace(/_/g, ' ').replace(/^[ -]+|[ -]+$/g, '');
+  return { data: dataDoc, tipo, specialita: spec, titolo, medico: g.visite ? medicoDaCartella(g.nomeRif) : '', struttura: struttura(testo),
+    ...campi, avvisi: avvisi.join('; '), misure: misureDaTesto(testo, tipo) };
+}
+
+return { MISURE, dataDaNome, ruoloFile, tipoDaNome, medicoDaCartella, struttura, sezione, prossimoControllo, misureDaTesto, campiDaTesto, chiaveGruppo, proposta };
+})();</script>
 <script type="text/plain" id="src-pdfjs">/**
  * @licstart The following is the entire license notice for the
  * JavaScript code in this page
@@ -1301,7 +1440,7 @@ async function apriArchivio(arch){
   S.arch = arch;
   if (arch.tipo === 'cartella') salvaRicordo('dir', arch.dir);
   await apriBytes(b);
-  if (arch.tipo === 'drive') caricaFonti().catch(e => toast('Cartelle Visite/Esami non lette: ' + e.message, true));
+  if (arch.tipo === 'drive') caricaFonti().then(aggiornaAutomatico).catch(e => toast('Cartelle Visite/Esami non lette: ' + e.message, true));
 }
 
 /* =============================================================== cartelle Visite ed Esami su Drive (fonte unica dei PDF) */
@@ -1323,8 +1462,6 @@ async function caricaFonti(){
   }
   S.fonti = out;
   if (S.scheda === 'visite') disegna();
-  const nuovi = fileNuovi();
-  if (nuovi.visite.length + nuovi.esami.length) toast(`Su Drive: ${nuovi.visite.length} visite e ${nuovi.esami.length} esami nuovi da archiviare (scheda Visite ed esami).`);
 }
 /** impronte SHA-256 già nel database (file dei documenti, referti, file ignorati) */
 function impronteNote(){
@@ -1640,21 +1777,29 @@ function visite(el){
     return d ? `<button class="apri" data-link="${esc(d.webViewLink)}" title="${esc(d.percorso)}">${esc(testo)}</button>`
       : nome ? `<button class="apri" data-sotto="${sotto}" data-nome="${esc(nome)}">${esc(testo)}</button>` : ''; };
   const drive = S.arch?.tipo === 'drive', F = S.fonti, nuovi = drive && F?.stato === 'ok' ? fileNuovi() : null;
+  const sc = scarti.get(), esc_ = esclusi();
+  const motivo = f => (esc_.has(f.sha256Checksum) ? 'inserimento automatico annullato: da sistemare a mano' : sc[f.sha256Checksum] || '');
+  const auto = esiste('auto_import') ? righe('SELECT * FROM auto_import ORDER BY id DESC LIMIT 25') : [];
   const rigaNuovo = (f, k) => `<li class="nuovo"><div><b>${esc(f.name)}</b><br><span class="cap">${esc(f.percorso)} · caricato il ${new Date(f.createdTime || f.modifiedTime).toLocaleDateString('it-IT')}</span></div>
+    ${motivo(f) ? `<div class="cap giallo">${esc(motivo(f))}</div>` : ''}
     <div class="file"><button data-link="${esc(f.webViewLink)}" class="apri">Apri</button>
     ${k === 'esami' && /\.pdf$/i.test(f.name) ? `<button class="prim" data-leggi="${f.id}">Leggi i valori</button>` : ''}
     <button class="${k === 'esami' && /\.pdf$/i.test(f.name) ? '' : 'prim'}" data-archivia="${f.id}" data-k="${k}" title="Archivia come visita o esame strumentale">Archivia${k === 'esami' ? ' come documento' : ''}</button>
     <button data-ignora="${f.id}" data-k="${k}" title="Non è da archiviare (doppione, file di servizio…)">Ignora</button></div><div class="formArch" id="fa_${f.id}"></div></li>`;
   el.innerHTML = `<h2>Visite ed esami</h2>
   ${drive ? `<div class="box">${!F || F.stato === 'lettura' ? 'Leggo le cartelle Visite ed Esami su Google Drive…' : `
-    <b>Cartelle su Google Drive</b> <button id="vAgg" title="Rilegge le cartelle">Aggiorna</button>
+    <b>Cartelle su Google Drive</b> <button id="vAgg" title="Rilegge le cartelle e importa i file nuovi">Aggiorna</button> <span id="statoAuto" class="cap">${esc(S.statoAuto || '')}</span>
     <p class="cap">${FONTI.map(([k]) => F[k].assente ? `cartella "${esc(F[k].nome)}" non trovata` : `${esc(F[k].nome)}: ${F[k].file.length} file`).join(' · ')}.
-      Continua a caricare lì i PDF e le foto: qui compaiono i file nuovi da archiviare.</p>
+      Continua a caricare lì PDF e foto: all'apertura la pagina importa da sola i file nuovi; qui sotto restano solo quelli da sistemare a mano.</p>
+    ${S.ultimoAuto?.restano && !S.autoInCorso ? `<p><button id="vContinua" class="prim">Continua l'importazione (${S.ultimoAuto.restano} file)</button></p>` : ''}
     ${nuovi.visite.length ? `<h3>Nuovi in ${esc(F.visite.nome)} (${nuovi.visite.length})</h3><ul class="nuovi">${nuovi.visite.map(f => rigaNuovo(f, 'visite')).join('')}</ul>` : ''}
     ${nuovi.esami.length ? `<h3>Nuovi in ${esc(F.esami.nome)} (${nuovi.esami.length})</h3><p class="cap">Visite ed esami strumentali (ECG, ecografie…) si archiviano qui.
       Per gli esami del sangue e delle urine "Leggi i valori" li prende dal PDF (PDF digitali del laboratorio; foto e scansioni con l'app Streamlit).</p>
       <ul class="nuovi">${nuovi.esami.map(f => rigaNuovo(f, 'esami')).join('')}</ul>` : ''}
     ${!nuovi.visite.length && !nuovi.esami.length ? '<p class="verde">Nessun file nuovo: tutto archiviato.</p>' : ''}`}</div>` : ''}
+  ${auto.length ? `<details class="box" ${auto.some(a => !a.annullato && a.il >= C.iso(Date.now())) ? 'open' : ''}><summary><b>Inserimenti automatici</b> <span class="cap">(ultimi ${auto.length})</span></summary>
+    <ul class="lista auto">${auto.map(a => `<li class="${a.annullato ? 'annullato' : ''}"><span class="cap">${esc(a.il.slice(0, 16).replace('T', ' '))}</span> ${esc(a.descrizione)}
+      ${a.annullato ? ' <span class="cap">(annullato)</span>' : ` <button data-annulla="${a.id}" title="Toglie l'inserimento: il file torna tra quelli da sistemare a mano">Annulla</button>`}</li>`).join('')}</ul></details>` : ''}
   ${(() => { const fut = prossimi.filter(d => d.prossimo_controllo >= oggi), scad = prossimi.filter(d => d.prossimo_controllo < oggi).reverse();
     const li = d => `<li><b>${dt(d.prossimo_controllo)}</b> · ${esc(d.specialita || d.tipo)} ${d.prossimo_controllo_testo ? '– ' + esc(d.prossimo_controllo_testo) : ''}</li>`;
     return (fut.length || scad.length) ? `<div class="box"><b>Controlli in programma</b>${fut.length ? `<ul class="lista">${fut.map(li).join('')}</ul>` : '<p class="cap">nessuno in programma</p>'}
@@ -1675,7 +1820,11 @@ function visite(el){
   $('#vSpec').onchange = e => { S.fv.spec = e.target.value; disegna(); };
   $('#vTipo').onchange = e => { S.fv.tipo = e.target.value; disegna(); };
   $('#vCerca').onchange = e => { S.fv.cerca = e.target.value; disegna(); };
-  if ($('#vAgg')) $('#vAgg').onclick = () => { const at = S.arch.pronto(); (async () => { if (at) await at; await caricaFonti(); })().catch(e => toast(e.message, true)); };
+  const giro = () => { const at = S.arch.pronto(); (async () => { if (at) await at; await caricaFonti(); await aggiornaAutomatico(); })().catch(e => toast(e.message, true)); };
+  if ($('#vAgg')) $('#vAgg').onclick = giro;
+  if ($('#vContinua')) $('#vContinua').onclick = giro;
+  el.querySelectorAll('[data-annulla]').forEach(b => b.onclick = () => { if (confirm("Annullare questo inserimento automatico? Il file tornerà tra quelli da sistemare a mano."))
+    azione(() => annullaAuto(+b.dataset.annulla), 'Inserimento annullato.'); });
   el.querySelectorAll('button.apri').forEach(b => b.onclick = () => (b.dataset.link ? apriLink(b.dataset.link) : apriFile(b.dataset.sotto, b.dataset.nome)));
   const trova = (id, k) => S.fonti[k].file.find(f => f.id === id);
   el.querySelectorAll('[data-ignora]').forEach(b => b.onclick = () => { const f = trova(b.dataset.ignora, b.dataset.k);
@@ -1906,6 +2055,157 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#fGMM').oninput = e => { S.giorniMM = +e.target.value; $('#vGMM').textContent = S.giorniMM; };
   $('#fGMM').onchange = () => disegna();
 });
+</script>
+<script>/* Aggiornamento automatico dal Google Drive (08/12/2026): all'apertura la pagina prende i file nuovi di VISITE ed ESAMI e
+ *  - referti di laboratorio (PDF digitali): importa i valori se il caso è sicuro (laboratorio riconosciuto, data del prelievo
+ *    scritta nel referto, tutti i parametri già noti, nessun valore diverso da quelli presenti); altrimenti li lascia da controllare;
+ *  - visite ed esami strumentali: li archivia con le regole di documenti.py (oggetto D) se la data si ricava dal nome;
+ *  - foto e scansioni di esami di laboratorio, file senza data: restano tra i nuovi, da sistemare a mano.
+ * Ogni inserimento è registrato nella tabella auto_import e si può annullare (il file torna tra i nuovi, da sistemare a mano). */
+'use strict';
+const AUTO_MAX = 20;                  // file elaborati per apertura (al primo avvio possono essere tanti)
+const scarti = { get(){ try { return JSON.parse(LS.get('auto_scarti') || '{}'); } catch { return {}; } }, set(o){ LS.set('auto_scarti', JSON.stringify(o)); } };
+
+function tabelleAuto(){
+  S.db.run(`CREATE TABLE IF NOT EXISTS auto_import ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "il" TEXT, "tipo" TEXT, "descrizione" TEXT,
+    "file" TEXT, "hash" TEXT, "referto_id" INTEGER, "documento_id" INTEGER, "documento_nuovo" INTEGER, "ripristino" TEXT, "annullato" INTEGER DEFAULT 0)`);
+  S.db.run('CREATE TABLE IF NOT EXISTS auto_esclusi ("hash" TEXT PRIMARY KEY, "motivo" TEXT, "il" TEXT)');
+}
+const esclusi = () => (esiste('auto_esclusi') ? new Set(righe('SELECT hash FROM auto_esclusi').map(r => r.hash)) : new Set());
+
+async function testoPdf(f){
+  const pdf = await (await pdfjs()).getDocument({ data: await S.arch.scarica(f.id), verbosity: 0 }).promise;
+  return E.testoLayout(pdf);
+}
+
+/** elabora i file nuovi; ritorna { fatti: [descrizioni], daControllare: n, restano: n } */
+async function aggiornaAutomatico(){
+  if (S.arch?.tipo !== 'drive' || S.fonti?.stato !== 'ok' || S.autoInCorso) return null;
+  S.autoInCorso = true;
+  const sc = scarti.get(), es = esclusi(), fatti = [];
+  const nuovi = fileNuovi();
+  const candidati = f => !es.has(f.sha256Checksum) && !sc[f.sha256Checksum];
+  // esami prima (i referti di laboratorio), poi le visite; i più vecchi per primi
+  const ordina = a => a.slice().sort((x, y) => String(x.createdTime || x.modifiedTime).localeCompare(String(y.createdTime || y.modifiedTime)));
+  const coda = [...ordina(nuovi.esami.filter(candidati)).map(f => ['esami', f]), ...ordina(nuovi.visite.filter(candidati)).map(f => ['visite', f])];
+  let fatte = 0, modificato = false;
+  const testi = {};                                   // id file -> pagine (letti una volta sola)
+  const ora = () => new Date().toISOString().slice(0, 19);
+  try {
+    tabelleAuto();
+    // 1) referti di laboratorio
+    for (const [k, f] of coda.filter(c => c[0] === 'esami')){
+      if (fatte >= AUTO_MAX) break;
+      if (!/\.pdf$/i.test(f.name)) continue;          // le foto le valuta il passo dei documenti
+      fatte++; statoAuto(`Leggo ${f.name}…`);
+      let pag; try { pag = testi[f.id] = await testoPdf(f); } catch (e){ sc[f.sha256Checksum] = 'PDF non leggibile: ' + e.message; continue; }
+      const { info, righe: rr } = E.analizza(qDb, pag, f.name, f.sha256Checksum);
+      if (info.errore){
+        // nessun risultato di laboratorio: è un esame strumentale o una lettera, lo gestisce il passo dei documenti
+        if (/formato del laboratorio|un'immagine/.test(info.errore) || info.laboratorio === 'Laboratorio non riconosciuto') continue;
+        if (/non contiene testo/.test(info.errore)){ sc[f.sha256Checksum] = 'scansione o foto: valori da inserire a mano'; continue; }
+        sc[f.sha256Checksum] = info.errore; continue;
+      }
+      if (info.laboratorio === 'Laboratorio non riconosciuto'){ sc[f.sha256Checksum] = 'laboratorio non riconosciuto: controlla e importa a mano'; continue; }
+      const dubbi = [];
+      if (/nome del file/.test(info.fonte_data)) dubbi.push('data del prelievo non scritta nel referto');
+      const nuoviPar = rr.filter(r => r.stato.includes('parametro nuovo')).map(r => r.nome);
+      if (nuoviPar.length) dubbi.push('parametri mai visti: ' + nuoviPar.slice(0, 4).join(', ') + (nuoviPar.length > 4 ? '…' : ''));
+      const diversi = rr.filter(r => r.stato.includes('DIVERSO')).map(r => r.Parametro);
+      if (diversi.length) dubbi.push('valori diversi da quelli già presenti: ' + diversi.slice(0, 4).join(', '));
+      if (!rr.some(r => r.importa)) dubbi.push('nessun valore da importare');
+      if (dubbi.length){ sc[f.sha256Checksum] = 'da controllare: ' + dubbi.join('; '); continue; }
+      // valori già presenti (uguali) che l'import sostituisce: si conservano per l'annullamento
+      const ripr = [];
+      for (const r of rr.filter(r => r.importa)){ const v = E.valoreEsistente(qDb, r.Data, String(r.Parametro).trim());
+        if (v && v.origine !== 'PDF') ripr.push(righe('SELECT * FROM esami_valori WHERE id=?', [v.id])[0]); }
+      const [n] = E.salvaImport(qDb, runDb, info, rr, null);
+      const rid = righe('SELECT id FROM referti WHERE hash=?', [f.sha256Checksum])[0]?.id;
+      const descr = `Esami del ${C.ddmm(C.tGiorno(info.data))} (${info.laboratorio}): ${n} valori`;
+      S.db.run('INSERT INTO auto_import (il, tipo, descrizione, file, hash, referto_id, ripristino) VALUES (?,?,?,?,?,?,?)',
+        [ora(), 'esame', descr, f.percorso + '/' + f.name, JSON.stringify([f.sha256Checksum]), rid, JSON.stringify(ripr)]);
+      fatti.push(descr); modificato = true;
+    }
+    // 2) visite ed esami strumentali, raggruppati come nell'app Streamlit
+    const gruppi = new Map(), noti = new Map(righe('SELECT hash, documento_id FROM documenti_file').map(r => [r.hash, r.documento_id]));
+    const refertiNoti = new Set(righe('SELECT hash FROM referti').map(r => r.hash));
+    for (const [k, f] of coda){
+      if (refertiNoti.has(f.sha256Checksum) || sc[f.sha256Checksum]) continue;
+      if (k === 'esami' && !/\.pdf$/i.test(f.name) && !/ecg|eco|holter|rx|tac|risonanz|visita|lettera|dimission/i.test(f.name + f.percorso)){
+        sc[f.sha256Checksum] = 'foto in ESAMI: se è un referto di laboratorio i valori vanno inseriti a mano'; continue; }
+      const g = D.chiaveGruppo(f, k === 'visite');
+      if (!gruppi.has(g.chiave)) gruppi.set(g.chiave, { ...g, file: [], k });
+      gruppi.get(g.chiave).file.push(f);
+    }
+    // file già archiviati della stessa sottocartella: il gruppo si aggancia a quel documento
+    for (const f of [...S.fonti.visite.file, ...S.fonti.esami.file]){
+      if (!noti.has(f.sha256Checksum)) continue;
+      const g = gruppi.get(D.chiaveGruppo(f, f.percorso.split('/')[0] === S.fonti.visite.nome).chiave);
+      if (g && !g.esistente) g.esistente = noti.get(f.sha256Checksum);
+    }
+    for (const g of gruppi.values()){
+      if (fatte >= AUTO_MAX) break;
+      if (!g.esistente && !D.dataDaNome(g.nomeRif)){ for (const f of g.file) sc[f.sha256Checksum] = 'data non ricavabile dal nome della cartella o del file'; continue; }
+      for (const f of g.file){
+        fatte++;
+        if (/\.pdf$/i.test(f.name)){ statoAuto(`Leggo ${f.name}…`);
+          try { f.pagine = testi[f.id] || await testoPdf(f); } catch { f.pagine = []; } }
+        f.testo = (f.pagine || []).map((p, i) => `--- pagina ${i + 1} ---\n` + p.split('\n').map(l => l.replace(/ {2,}/g, ' ').trim()).join('\n')).join('\n');
+        if (f.testo.replace(/--- pagina \d+ ---/g, '').trim().length < 30) f.testo = '';
+      }
+      const p = D.proposta(g);
+      let docId = g.esistente, nuovo = 0;
+      if (!docId){
+        S.db.run(`INSERT INTO documenti (data, tipo, specialita, titolo, medico, struttura, conclusioni, indicazioni, terapia, prossimo_controllo,
+          prossimo_controllo_testo, cartella_origine, avvisi, note, inserito_il) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [p.data, p.tipo, p.specialita, p.titolo, p.medico, p.struttura, p.conclusioni, p.indicazioni, p.terapia, p.prossimo_controllo,
+            p.prossimo_controllo_testo, 'Drive:' + g.chiave, p.avvisi, 'Archiviato automaticamente dalla pagina web (file su Google Drive)', ora()]);
+        docId = righe('SELECT last_insert_rowid() AS id')[0].id; nuovo = 1;
+        for (const [par, v, frase] of p.misure){
+          if (righe('SELECT 1 AS x FROM esami_valori WHERE data=? AND parametro=?', [p.data, par]).length) continue;
+          S.db.run(`INSERT INTO esami_valori (data, parametro, valore, valore_num, unita, nome_referto, origine, inserito_il, documento_id)
+            VALUES (?,?,?,?,?,?,?,?,?)`, [p.data, par, String(v), v, Object.fromEntries(D.MISURE)[par], frase, 'Documento', ora(), docId]);
+        }
+      }
+      for (const f of g.file) S.db.run('INSERT OR IGNORE INTO documenti_file (documento_id, hash, nome_originale, file_archiviato, ruolo, metodo_lettura, testo) VALUES (?,?,?,?,?,?,?)',
+        [docId, f.sha256Checksum, f.name, null, D.ruoloFile(f.name), f.testo ? 'testo del PDF (pagina web)' : 'su Google Drive (testo non letto)', f.testo || null]);
+      const d = righe('SELECT data, tipo FROM documenti WHERE id=?', [docId])[0];
+      const descr = nuovo ? `${d.tipo} del ${C.ddmm(C.tGiorno(d.data))}` + (p.conclusioni ? ' (con conclusioni)' : '') + (g.file.length > 1 ? ` · ${g.file.length} file` : '')
+        : `${g.file.length} file aggiunti a: ${d.tipo} del ${C.ddmm(C.tGiorno(d.data))}`;
+      S.db.run('INSERT INTO auto_import (il, tipo, descrizione, file, hash, documento_id, documento_nuovo) VALUES (?,?,?,?,?,?,?)',
+        [ora(), 'documento', descr, g.chiave, JSON.stringify(g.file.map(f => f.sha256Checksum)), docId, nuovo]);
+      fatti.push(descr); modificato = true;
+    }
+    scarti.set(sc);
+    if (modificato) await salvaDb();
+  } catch (e){ toast('Aggiornamento automatico interrotto: ' + e.message, true); }
+  finally { S.autoInCorso = false; statoAuto(''); }
+  const restanti = fileNuovi(), sc2 = scarti.get(), es2 = esclusi();
+  const resto = [...restanti.visite, ...restanti.esami].filter(f => !sc2[f.sha256Checksum] && !es2.has(f.sha256Checksum)).length;
+  S.ultimoAuto = { fatti, restano: resto };
+  if (fatti.length) toast(`Aggiornato dal Drive: ${fatti.length} ${fatti.length === 1 ? 'inserimento' : 'inserimenti'}` + (resto ? ` (altri ${resto} alla prossima apertura)` : '') + '.');
+  if (S.scheda === 'visite') disegna();
+  return S.ultimoAuto;
+}
+function statoAuto(t){ S.statoAuto = t; const el = document.getElementById('statoAuto'); if (el) el.textContent = t; }
+
+/** annulla un inserimento automatico: toglie quello che era stato aggiunto e il file torna tra i nuovi, da sistemare a mano */
+function annullaAuto(id){
+  const a = righe('SELECT * FROM auto_import WHERE id=?', [id])[0]; if (!a || a.annullato) return;
+  const hash = JSON.parse(a.hash || '[]');
+  if (a.tipo === 'esame'){
+    S.db.run('DELETE FROM esami_valori WHERE referto_id=?', [a.referto_id]);
+    S.db.run('DELETE FROM referti WHERE id=?', [a.referto_id]);
+    for (const r of JSON.parse(a.ripristino || '[]')){ const c = Object.keys(r);
+      S.db.run(`INSERT OR REPLACE INTO esami_valori (${c.map(x => `"${x}"`).join(',')}) VALUES (${c.map(() => '?').join(',')})`, c.map(x => r[x])); }
+  } else {
+    S.db.run(`DELETE FROM documenti_file WHERE documento_id=? AND hash IN (${hash.map(() => '?').join(',')})`, [a.documento_id, ...hash]);
+    if (a.documento_nuovo){ S.db.run('DELETE FROM esami_valori WHERE documento_id=? AND origine=?', [a.documento_id, 'Documento']);
+      if (!righe('SELECT 1 AS x FROM documenti_file WHERE documento_id=?', [a.documento_id]).length) S.db.run('DELETE FROM documenti WHERE id=?', [a.documento_id]); }
+  }
+  for (const h of hash) S.db.run('INSERT OR REPLACE INTO auto_esclusi VALUES (?,?,?)', [h, 'inserimento automatico annullato', new Date().toISOString().slice(0, 19)]);
+  S.db.run('UPDATE auto_import SET annullato=1 WHERE id=?', [id]);
+}
 </script>
 <script>/* Report per il medico (stesse sezioni di report_medico.py) in una finestra A4 da stampare o salvare in PDF (ReportA4).
  * I grafici sono SVG disegnati qui, con i colori scritti negli attributi, così restano uguali nella stampa. */
