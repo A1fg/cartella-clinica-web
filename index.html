@@ -946,9 +946,9 @@ class ArchivioDrive {
   }
   usa({ cartella, db }){ this.cart = cartella; this.dbId = db.id; this.nome = `Google Drive: ${NOME_CARTELLA}/${NOME_DB}`; }
   async leggiDb(){
-    const m = await (await this._api(`${ArchivioDrive.API}/${this.dbId}?fields=version,modifiedTime`)).json();
+    const m = await (await this._api(`${ArchivioDrive.API}/${this.dbId}?fields=version,modifiedTime,md5Checksum`)).json();
     const b = new Uint8Array(await (await this._api(`${ArchivioDrive.API}/${this.dbId}?alt=media`)).arrayBuffer());
-    this.versione = m.version; this.modificato = m.modifiedTime;
+    this.versione = m.version; this.modificato = m.modifiedTime; this.impronta = m.md5Checksum || null;
     return b;
   }
   async _sottocartella(nome, crea = false){
@@ -960,15 +960,18 @@ class ArchivioDrive {
     return (this.cache['dir:' + nome] = d.id);
   }
   async scriviDb(bytes){
-    const m = await (await this._api(`${ArchivioDrive.API}/${this.dbId}?fields=version`)).json();
-    if (String(m.version) !== String(this.versione)) throw new Error(CAMBIATO);
+    // cambiato altrove = CONTENUTO diverso (impronta MD5 di Drive). Il numero di versione di Drive cresce anche per cambi che non
+    // toccano i dati (file aperto o visto in Drive, sincronizzazione di Drive sul PC, copia di sicurezza): non basta a bloccare.
+    const m = await (await this._api(`${ArchivioDrive.API}/${this.dbId}?fields=version,md5Checksum`)).json();
+    const cambiato = this.impronta && m.md5Checksum ? m.md5Checksum !== this.impronta : String(m.version) !== String(this.versione);
+    if (cambiato) throw new Error(CAMBIATO);
     const bk = await this._sottocartella('backup_db', true), nb = nomeBackup();
     const nuovo = !(await this.cerca(`name='${nb}' and '${bk}' in parents`)).length;
     if (nuovo) await this._api(`${ArchivioDrive.API}/${this.dbId}/copy?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: nb, parents: [bk] }) });
-    const r = await (await this._api(`https://www.googleapis.com/upload/drive/v3/files/${this.dbId}?uploadType=media&fields=version,modifiedTime`,
+    const r = await (await this._api(`https://www.googleapis.com/upload/drive/v3/files/${this.dbId}?uploadType=media&fields=version,modifiedTime,md5Checksum`,
       { method: 'PATCH', headers: { 'Content-Type': 'application/octet-stream' }, body: bytes })).json();
-    this.versione = r.version; this.modificato = r.modifiedTime;
+    this.versione = r.version; this.modificato = r.modifiedTime; this.impronta = r.md5Checksum || null;
     return nuovo ? nb : '';
   }
   /** cartelle con un certo nome (es. Visite, Esami): [{id, name}] */
