@@ -119,7 +119,7 @@ ul.auto li { margin: 4px 0; } ul.auto li.annullato { color: #888; text-decoratio
 </head>
 <body>
 <header>
-  <h1>Cartella clinica <span>versione HTML parallela · aggiornata il 09/12/2026 16:31</span></h1>
+  <h1>Cartella clinica <span>versione HTML parallela · aggiornata il 10/12/2026 09:51</span></h1>
   <div id="barra" class="riga" hidden><span id="file"></span>
     <button id="bSalva" class="avviso" hidden title="Ultima modifica non salvata: riprova">Salva ora</button>
     <button id="bReport" class="prim">Report medico</button>
@@ -543,6 +543,7 @@ const PARAMETRI_DEFAULT = [
   ['diast_max', 'Obiettivi', 'Diastolica massima (mmHg)', 85], ['diast_min', 'Obiettivi', 'Diastolica minima (mmHg)', 55],
   ['bpm_max', 'Obiettivi', 'Battiti massimi (bpm)', 100], ['bpm_min', 'Obiettivi', 'Battiti minimi (bpm)', 45],
   ['o2_min', 'Obiettivi', 'O2 minima (%)', 95],
+  ['ldl_max', 'Obiettivi', 'Colesterolo LDL massimo (mg/dL)', 55],
   ['marg_press', 'Semafori', 'Giallo se la media 7 gg e a meno di ... mmHg dal limite', 3],
   ['marg_bpm', 'Semafori', 'Giallo se la media 7 gg e a meno di ... bpm dal limite', 3],
   ['marg_o2', 'Semafori', 'Giallo se la media 7 gg e a meno di ... punti dalla O2 minima', 1],
@@ -788,10 +789,76 @@ function esamiFuoriRange(esami){
   }
   return out.sort((a, b) => (a.Parametro < b.Parametro ? -1 : a.Parametro > b.Parametro ? 1 : 0));
 }
-function esamiChiave(esami, n = 4){
+function esamiChiave(esami, n = 4, conLdl = false){
   const es = ordinaStabile(esami.filter(r => ok(r['Valore num.']) && Number.isFinite(r.t)), (a, b) => b.t - a.t);
-  return CHIAVE_ESAMI.map(p => { const sub = es.filter(r => r.Parametro === p).slice(0, n);
+  const out = CHIAVE_ESAMI.map(p => { const sub = es.filter(r => r.Parametro === p).slice(0, n);
     return [p.split(' Markers')[0], ...sub.map(r => `${r.Valore} (${ddmm(r.t, 2)})`)]; });
+  if (conLdl){   // LDL calcolato (Sampson) e LDL dosato in righe separate, mai mescolati
+    const sl = serieLdl(esami).slice().reverse();
+    for (const [c, nome] of [['LDL calcolato', 'Colesterolo LDL calcolato (Sampson)'], ['LDL misurato', 'Colesterolo LDL dosato']])
+      out.push([nome, ...sl.filter(r => ok(r[c])).slice(0, n).map(r => `${r[c].toFixed(0)} (${ddmm(r.t, 2)})`)]);
+  }
+  return out;
+}
+
+/* ---------- colesterolo LDL (analisi.serie_ldl e collegate) ----------
+ * LDL calcolato con l'equazione NIH di Sampson (2020): affidabile anche con LDL basso (statina + ezetimibe) e trigliceridi
+ * fino a 800 mg/dL. Sampson MA et al., JAMA Cardiol 2020;5(5):540-548. Valori in mg/dL. */
+const FARMACI_IPOLIPEMIZZANTI = ['STATINA', 'TORVAST', 'CRESTOR', 'EZETIMIB', 'EZETROL', 'ZETIA', 'INEGY', 'ATOZET',
+  'EVOLOCUMAB', 'REPATHA', 'ALIROCUMAB', 'PRALUENT', 'INCLISIRAN', 'LEQVIO', 'BEMPEDO',
+  'NUSTENDI', 'NILEMDO', 'FENOFIBRAT', 'GEMFIBROZIL', 'OMEGA', 'ICOSAPENT', 'RISO ROSSO'];
+function ldlSampson(tc, hdl, tg){
+  if (![tc, hdl, tg].every(ok) || tg > 800) return null;
+  const nhdl = tc - hdl;
+  return tc / 0.948 - hdl / 0.971 - (tg / 8.56 + tg * nhdl / 2140 - tg ** 2 / 16100) - 9.44;
+}
+function ldlFriedewald(tc, hdl, tg){ return [tc, hdl, tg].every(ok) && tg < 400 ? tc - hdl - tg / 5 : null; }
+const LIPIDI = ['Colesterolo totale', 'Colesterolo HDL', 'Trigliceridi', 'Colesterolo LDL'];
+/** una riga per prelievo: totale, HDL, trigliceridi, non-HDL, LDL calcolato (Sampson), LDL misurato (dosato o diverso dal
+ * Friedewald di più di `tolleranza`), Friedewald. I valori uguali al Friedewald sono calcoli e non contano come misurati. */
+function serieLdl(esami, tolleranza = 3){
+  const tab = new Map(), dos = new Map();
+  for (const r of esami){
+    if (!ok(r['Valore num.']) || !Number.isFinite(r.t) || !LIPIDI.includes(r.Parametro)) continue;
+    if (!tab.has(r.t)) tab.set(r.t, {});
+    tab.get(r.t)[r.Parametro] = r['Valore num.'];   // l'ultimo vince, come pivot_table(aggfunc="last")
+    if (r.Parametro === 'Colesterolo LDL') dos.set(r.t, /dosat/i.test(String(r['Nome nel referto'] ?? '')));
+  }
+  const date = [...tab.keys()].sort((a, b) => a - b), out = [];
+  const tgDate = date.filter(t => ok(tab.get(t)['Trigliceridi']));
+  for (const t of date){
+    const v = tab.get(t), tc = v['Colesterolo totale'], hdl = v['Colesterolo HDL'], tg = v['Trigliceridi'], ldl = v['Colesterolo LDL'];
+    let tgV = tg;
+    if (!ok(tgV)){ const vic = tgDate.find(d => Math.abs(d - t) <= 3 * GIORNO); tgV = vic !== undefined ? tab.get(vic)['Trigliceridi'] : null; }
+    const fw = ldlFriedewald(tc, hdl, tgV);
+    const mis = ok(ldl) && (dos.get(t) || fw === null || Math.abs(ldl - fw) > tolleranza) ? ldl : null;
+    const calc = ldlSampson(tc, hdl, tg);
+    if (calc === null && mis === null) continue;
+    out.push({ t, 'Colesterolo totale': ok(tc) ? tc : null, 'Colesterolo HDL': ok(hdl) ? hdl : null, Trigliceridi: ok(tg) ? tg : null,
+      'Non-HDL': ok(tc) && ok(hdl) ? tc - hdl : null, 'LDL calcolato': calc, 'LDL misurato': mis, Friedewald: fw });
+  }
+  return out;
+}
+/** cambi di terapia dei farmaci per il colesterolo: {t, Testo, Tipo} */
+function cambiIpolipemizzanti(ter){
+  const out = [];
+  for (const r of ordinaStabile(ter.filter(r => r.Tipo !== 'Piano iniziale'), (a, b) => a.t - b.t)){
+    const voci = String(r.Descrizione ?? '').split(';').map(v => v.trim()).filter(v => FARMACI_IPOLIPEMIZZANTI.some(k => v.toUpperCase().includes(k)));
+    if (voci.length) out.push({ t: r.t, Testo: voci.join('; '), Tipo: voci.every(v => v.toLowerCase().startsWith('eliminato')) ? 'Eliminazione' : 'Variazione' });
+  }
+  return out;
+}
+function ipolipemizzantiAttuali(terAtt){
+  return terAtt.map(r => String(r['Voce terapia'] ?? '')).filter(v => FARMACI_IPOLIPEMIZZANTI.some(k => v.toUpperCase().includes(k)))
+    .map(v => v.split(/\s+/).filter(Boolean).join(' '));
+}
+/** LDL dell'ultimo profilo lipidico: [[nome, t, valore]] calcolato (Sampson) ed eventualmente dosato */
+function ldlUltimo(esami){
+  const sl = serieLdl(esami); if (!sl.length) return [];
+  const u = sl[sl.length - 1], out = [];
+  if (ok(u['LDL calcolato'])) out.push(['Colesterolo LDL calcolato (Sampson)', u.t, u['LDL calcolato']]);
+  if (ok(u['LDL misurato'])) out.push(['Colesterolo LDL dosato', u.t, u['LDL misurato']]);
+  return out;
 }
 
 /* ---------- semafori del cruscotto (app.py, ultimi 7 giorni contro i 30 precedenti) ---------- */
@@ -869,7 +936,7 @@ function rigaGiornaliera(v){
     'O2 minima': o2.length ? Math.min(...o2) : null };
 }
 
-return { PARAMETRI_DEFAULT, GIORNO, tGiorno, iso, ddmm, giornoSett, menoMesi, num, media, conta, devStd0, valido, fmtSegno, arrotonda, gfmt, COLONNE_NUM, preparaGiorni, preparaTerapia, preparaEventi, SQL_ESAMI, preparaEsami, finestre, VOCI_VALORI_MEDI, tabellaValoriMedi, calcolaDiario, CHIAVE_ESAMI, esamiFuoriRange, esamiChiave, semafori, medieMensili, obiettivoMensile, rigaGiornaliera };
+return { PARAMETRI_DEFAULT, GIORNO, tGiorno, iso, ddmm, giornoSett, menoMesi, num, media, conta, devStd0, valido, fmtSegno, arrotonda, gfmt, COLONNE_NUM, preparaGiorni, preparaTerapia, preparaEventi, SQL_ESAMI, preparaEsami, finestre, VOCI_VALORI_MEDI, tabellaValoriMedi, calcolaDiario, CHIAVE_ESAMI, esamiFuoriRange, esamiChiave, FARMACI_IPOLIPEMIZZANTI, ldlSampson, ldlFriedewald, serieLdl, cambiIpolipemizzanti, ipolipemizzantiAttuali, ldlUltimo, semafori, medieMensili, obiettivoMensile, rigaGiornaliera };
 })();</script>
 <script>/* Dove stanno i dati: due modi con gli stessi metodi.
  *  - ArchivioCartella: la cartella CartellaClinica_Portabile sul PC (Chrome/Edge, File System Access API).
@@ -3398,31 +3465,32 @@ function collegaTabellaFoto(){
 
 /** grafico a linee SVG con asse delle date. serie: {t:[], y:[], col, lw, dash, simbolo, nome} */
 function svgGrafico({ w = 1000, h = 330, serie, yMin, yMax, passo = 5, tMin, tMax, bande = [], obiettivi = [], soglie = [], verticali = [],
-  titolo = '', mesi = false }){
+  titolo = '', mesi = false, anni = false }){
   const ml = 44, mr = 34, mt = 26, mb = 58, W = w - ml - mr, H = h - mt - mb;
   const X = t => ml + (t - tMin) / ((tMax - tMin) || 1) * W, Y = v => mt + (yMax - v) / ((yMax - yMin) || 1) * H;
   const o = [`<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg" font-family="Arial, Helvetica, sans-serif">`,
     `<text x="${w / 2}" y="16" font-size="14" font-weight="700" text-anchor="middle" fill="#222">${ReportA4.esc(titolo)}</text>`];
-  for (const [lo, hi] of bande) o.push(`<rect x="${ml}" y="${Y(hi)}" width="${W}" height="${Y(lo) - Y(hi)}" fill="#9e9e9e" fill-opacity="0.13"/>`);
+  for (const [lo, hi, colB] of bande) o.push(`<rect x="${ml}" y="${Y(hi)}" width="${W}" height="${Y(lo) - Y(hi)}" fill="${colB || '#9e9e9e'}" fill-opacity="${colB ? 0.08 : 0.13}"/>`);
   for (let v = Math.ceil(yMin / passo) * passo; v <= yMax + 1e-9; v += passo){
     o.push(`<line x1="${ml}" x2="${ml + W}" y1="${Y(v)}" y2="${Y(v)}" stroke="#e5e5e5" stroke-width="0.8"/>`,
       ...(passo === 5 && Math.round(v) % 10 ? [] : [`<text x="${ml - 4}" y="${Y(v) + 3.5}" font-size="10" text-anchor="end" fill="#444">${String(+v.toFixed(2)).replace('.', ',')}</text>`]));
   }
   for (const s of soglie) o.push(`<line x1="${ml}" x2="${ml + W}" y1="${Y(s)}" y2="${Y(s)}" stroke="#888" stroke-width="1" stroke-dasharray="5 4"/>`);
-  for (const { v, testo } of obiettivi){
-    o.push(`<line x1="${ml}" x2="${ml + W}" y1="${Y(v)}" y2="${Y(v)}" stroke="#333" stroke-width="1.6"/>`,
-      `<text x="${ml + W + 3}" y="${Y(v) + 4}" font-size="10.5" font-weight="700" fill="#222">${C.gfmt(v)}</text>`);
+  for (const { v, testo, col: colO } of obiettivi){
+    o.push(`<line x1="${ml}" x2="${ml + W}" y1="${Y(v)}" y2="${Y(v)}" stroke="${colO || '#333'}" stroke-width="1.6"/>`,
+      `<text x="${ml + W + 3}" y="${Y(v) + 4}" font-size="10.5" font-weight="700" fill="${colO || '#222'}">${C.gfmt(v)}</text>`);
     if (testo) o.push(`<rect x="${ml + 3}" y="${Y(v) + 2}" width="${testo.length * 5.6 + 6}" height="12" fill="#fff" fill-opacity="0.85"/>`,
       `<text x="${ml + 6}" y="${Y(v) + 11.5}" font-size="9" font-weight="700" font-style="italic" fill="#333">${ReportA4.esc(testo)}</text>`);
   }
   // asse delle date: inizio mese (grafici lunghi) o ogni pochi giorni
   const tick = [];
-  if (mesi){ const d = new Date(tMin); let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + (d.getUTCDate() > 1 ? 1 : 0), 1);
+  if (anni){ for (let y = new Date(tMin).getUTCFullYear() + 1; Date.UTC(y, 0, 1) <= tMax; y++) tick.push(Date.UTC(y, 0, 1)); }
+  else if (mesi){ const d = new Date(tMin); let t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + (d.getUTCDate() > 1 ? 1 : 0), 1);
     while (t <= tMax){ tick.push(t); const e = new Date(t); t = Date.UTC(e.getUTCFullYear(), e.getUTCMonth() + 1, 1); } }
   else { const n = Math.round((tMax - tMin) / C.GIORNO), p = n > 60 ? 14 : n > 20 ? 4 : 1; for (let t = tMin; t <= tMax; t += p * C.GIORNO) tick.push(t); }
   o.push(`<line x1="${ml}" x2="${ml + W}" y1="${mt + H}" y2="${mt + H}" stroke="#444"/><line x1="${ml}" x2="${ml}" y1="${mt}" y2="${mt + H}" stroke="#444"/>`);
   for (const t of tick) o.push(`<line x1="${X(t)}" x2="${X(t)}" y1="${mt + H}" y2="${mt + H + 4}" stroke="#444"/>`,
-    `<text x="${X(t)}" y="${mt + H + 15}" font-size="10" text-anchor="middle" fill="#444">${C.ddmm(t, 0)}</text>`);
+    `<text x="${X(t)}" y="${mt + H + 15}" font-size="10" text-anchor="middle" fill="#444">${anni ? '01/' + String(new Date(t).getUTCFullYear()).slice(2) : C.ddmm(t, 0)}</text>`);
   for (const vv of verticali){
     o.push(`<line x1="${X(vv.t)}" x2="${X(vv.t)}" y1="${mt}" y2="${mt + H}" stroke="${vv.col}" stroke-width="${vv.lw || 1.4}" stroke-dasharray="${vv.dash || '5 3'}" stroke-opacity="0.8"/>`);
     if (vv.testo) o.push(`<text transform="translate(${X(vv.t) - 2},${vv.basso ? mt + H - 3 : mt + 2}) rotate(-90)" font-size="9" text-anchor="${vv.basso ? 'start' : 'end'}" fill="${vv.colT || vv.col}">${ReportA4.esc(vv.testo)}</text>`);
@@ -3431,15 +3499,59 @@ function svgGrafico({ w = 1000, h = 330, serie, yMin, yMax, passo = 5, tMin, tMa
   for (const s of serie){
     const p = s.t.map((t, i) => [t, s.y[i]]).filter(([, v]) => v !== null && Number.isFinite(v));
     if (p.length) o.push(`<polyline fill="none" stroke="${s.col}" stroke-width="${s.lw}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''} points="${p.map(([t, v]) => `${X(t).toFixed(1)},${Y(v).toFixed(1)}`).join(' ')}"/>`);
-    if (s.simbolo) for (const [t, v] of p) o.push(s.simbolo === 'o' ? `<circle cx="${X(t)}" cy="${Y(v)}" r="2.8" fill="${s.col}"/>` : `<rect x="${X(t) - 2.6}" y="${Y(v) - 2.6}" width="5.2" height="5.2" fill="${s.col}"/>`);
+    if (s.simbolo) for (const [t, v] of p) o.push(simbolo(s, X(t), Y(v)));
+    if (s.etichette) for (const [t, v] of p) o.push(`<text x="${X(t)}" y="${Y(v) + (s.etichette === 'sotto' ? 13 : -6)}" font-size="9" text-anchor="middle" fill="${s.col}">${v.toFixed(0)}</text>`);
   }
   // legenda sotto il grafico
   const leg = serie.filter(s => s.nome), col = Math.min(4, leg.length), lw = W / col;
   leg.forEach((s, i) => { const x = ml + (i % col) * lw, y = mt + H + 32 + Math.floor(i / col) * 13;
-    o.push(`<line x1="${x}" x2="${x + 22}" y1="${y - 3}" y2="${y - 3}" stroke="${s.col}" stroke-width="${Math.max(1.5, s.lw)}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''}/>`,
+    o.push(s.lw ? `<line x1="${x}" x2="${x + 22}" y1="${y - 3}" y2="${y - 3}" stroke="${s.col}" stroke-width="${Math.max(1.5, s.lw)}" ${s.dash ? `stroke-dasharray="${s.dash}"` : ''}/>` : '',
+      s.simbolo ? simbolo(s, x + 11, y - 3) : '',
       `<text x="${x + 27}" y="${y}" font-size="9.5" fill="#222">${ReportA4.esc(s.nome)}</text>`); });
   o.push('</svg>');
   return o.join('');
+}
+
+/** marcatore di una serie: 'o' cerchio pieno, 'oc' cerchio vuoto, altro = quadrato */
+function simbolo(s, x, y){
+  if (s.simbolo === 'o') return `<circle cx="${x}" cy="${y}" r="2.8" fill="${s.col}"/>`;
+  if (s.simbolo === 'oc') return `<circle cx="${x}" cy="${y}" r="3.2" fill="#fff" stroke="${s.col}" stroke-width="1.4"/>`;
+  return `<rect x="${x - 3}" y="${y - 3}" width="6" height="6" fill="${s.col}"/>`;
+}
+
+/** sezione 4c: LDL calcolato con Sampson su ogni prelievo, dosato dove c'è, non-HDL di confronto, obiettivo e cambi dei farmaci */
+function sezioneLdl(P){
+  const sl = C.serieLdl(S.es); if (!sl.length) return '';
+  const e = ReportA4.esc, cambi = C.cambiIpolipemizzanti(S.ter), le = '\u2264', n0 = x => (C.valido(x) && x !== null ? x.toFixed(0) : '-');
+  const tMin = sl[0].t - 45 * C.GIORNO, tMax = sl[sl.length - 1].t + 45 * C.GIORNO;
+  const vals = sl.flatMap(r => [r['Non-HDL'], r['LDL calcolato'], r['LDL misurato']]).filter(v => v !== null && C.valido(v));
+  let lo = Math.min(...vals, 30); const hi = Math.max(...vals), ob = P.ldl_max;
+  if (ob) lo = Math.min(lo, ob - 10);
+  const ser = (c, extra) => { const rr = sl.filter(r => r[c] !== null && C.valido(r[c])); return { t: rr.map(r => r.t), y: rr.map(r => r[c]), ...extra }; };
+  const serie = [ser('Non-HDL', { col: '#9a9a9a', lw: 1, dash: '2 3', nome: 'Non-HDL (totale - HDL)' }),
+    ser('LDL calcolato', { col: '#1d6fa5', lw: 1.8, simbolo: 'oc', etichette: 'sotto', nome: 'LDL calcolato (Sampson/NIH)' }),
+    ser('LDL misurato', { col: '#8b0000', lw: 0, simbolo: 's', etichette: 'sopra', nome: 'LDL misurato (dosato)' })];
+  if (ob) serie.push({ t: [], y: [], col: '#2b9348', lw: 1.6, nome: `Obiettivo LDL ${le} ${C.gfmt(ob)} mg/dL` });
+  const svg = svgGrafico({ h: 300, titolo: 'Colesterolo LDL (mg/dL)', serie, tMin, tMax, anni: true, passo: 10,
+    yMin: 10 * Math.floor(lo / 10), yMax: 10 * Math.ceil(hi / 10) + 10,
+    bande: ob ? [[10 * Math.floor(lo / 10), ob, '#2b9348']] : [], obiettivi: ob ? [{ v: ob, col: '#2b9348' }] : [],
+    verticali: cambi.filter(r => r.t >= tMin && r.t <= tMax).map(r => ({ t: r.t, col: r.Tipo === 'Eliminazione' ? '#2b9348' : '#d62828', testo: C.ddmm(r.t, 2) })) });
+  const u = sl[sl.length - 1], farmaci = C.ipolipemizzantiAttuali(S.terAtt);
+  const vOb = C.valido(u['LDL misurato']) && u['LDL misurato'] !== null ? u['LDL misurato'] : u['LDL calcolato'];
+  const esito = !ob || vOb === null ? '' : vOb <= ob ? ` (nell'obiettivo ${le} ${C.gfmt(ob)})` : ` (sopra l'obiettivo ${le} ${C.gfmt(ob)} di ${n0(vOb - ob)} mg/dL)`;
+  const coppie = sl.filter(r => r['LDL calcolato'] !== null && r['LDL misurato'] !== null), dif = coppie.map(r => r['LDL misurato'] - r['LDL calcolato']);
+  let nota = 'LDL calcolato con l\'equazione NIH di Sampson (2020) da colesterolo totale, HDL e trigliceridi dello stesso prelievo: con la terapia '
+    + 'ipolipemizzante l\'LDL è spesso basso e la formula di Friedewald lo sottostima; Sampson resta affidabile anche con LDL basso e trigliceridi fino a 800 mg/dL. '
+    + 'LDL misurato = dosato dal laboratorio. I valori LDL che coincidono con il calcolo di Friedewald (calcolati, non misurati) sono sostituiti dal calcolo di Sampson.';
+  if (dif.length >= 2) nota += ` Negli stessi prelievi il valore dosato è più alto del calcolato di ${n0(dif.reduce((a, b) => a + b, 0) / dif.length)} mg/dL in media `
+    + `(da ${n0(Math.min(...dif))} a ${n0(Math.max(...dif))}): confrontare nel tempo valori dello stesso tipo.`;
+  return `<h3>4c. Colesterolo LDL - andamento (calcolato con Sampson/NIH e misurato)</h3><figure class="larga">${svg}</figure>
+    <p class="testo">Ultimo profilo lipidico ${C.ddmm(u.t)}: colesterolo totale ${n0(u['Colesterolo totale'])}, HDL ${n0(u['Colesterolo HDL'])}, trigliceridi ${n0(u.Trigliceridi)}, `
+    + `non-HDL ${n0(u['Non-HDL'])} mg/dL; LDL calcolato ${n0(u['LDL calcolato'])} mg/dL`
+    + (u['LDL misurato'] !== null ? `, misurato ${n0(u['LDL misurato'])} mg/dL` : '') + esito
+    + (farmaci.length ? `. Terapia per il colesterolo: ${e(farmaci.join(', '))}` : '') + '.<br>'
+    + cambi.slice().reverse().map(r => `<span style="color:${r.Tipo === 'Eliminazione' ? '#2b9348' : '#d62828'}">${C.ddmm(r.t)}&nbsp; ${e(r.Testo)}</span>`).join('<br>')
+    + `</p><p class="cap">${nota}</p>`;
 }
 
 function reportMedico(){
@@ -3450,7 +3562,7 @@ function reportMedico(){
   const T = ReportA4.tabella, e = ReportA4.esc;
   const corpo = [];
   corpo.push(`<p class="testo">Dati fino al ${C.ddmm(dFine)} &nbsp;-&nbsp; Giorni con misure negli ultimi 4 mesi: ${C.conta(g4.map(r => r['Media sistolica']))}<br>
-    Obiettivi: <b>sistolica ${C.gfmt(P.sist_min)}-${C.gfmt(P.sist_max)} mmHg, diastolica ${C.gfmt(P.diast_min)}-${C.gfmt(P.diast_max)} mmHg</b>, battiti ${C.gfmt(P.bpm_min)}-${C.gfmt(P.bpm_max)}, O2 minima almeno ${C.gfmt(P.o2_min)}%</p>`);
+    Obiettivi: <b>sistolica ${C.gfmt(P.sist_min)}-${C.gfmt(P.sist_max)} mmHg, diastolica ${C.gfmt(P.diast_min)}-${C.gfmt(P.diast_max)} mmHg</b>, battiti ${C.gfmt(P.bpm_min)}-${C.gfmt(P.bpm_max)}, O2 minima almeno ${C.gfmt(P.o2_min)}%${P.ldl_max ? `, colesterolo LDL \u2264 ${C.gfmt(P.ldl_max)} mg/dL` : ''}</p>`);
 
   // 1. valori medi
   const tv = C.tabellaValoriMedi(g, dFine);
@@ -3504,21 +3616,25 @@ function reportMedico(){
 
   // 4. esami
   if (S.es.length){
-    const fr = C.esamiFuoriRange(S.es), ek = C.esamiChiave(S.es), ultimo = Math.max(...S.es.map(r => r.t).filter(Number.isFinite));
-    corpo.push(`<h2>4. Esami sangue e urine - parametri fuori range (ultimo valore disponibile per parametro)</h2><p class="testo">Ultimo prelievo: ${C.ddmm(ultimo)}</p>` +
+    const fr = C.esamiFuoriRange(S.es).filter(r => r.Parametro !== 'Colesterolo LDL'), ek = C.esamiChiave(S.es, 4, true), ultimo = Math.max(...S.es.map(r => r.t).filter(Number.isFinite));
+    // LDL dell'ultimo profilo lipidico, sempre presente, confrontato con l'obiettivo (verde dentro, rosso sopra)
+    const righeLdl = C.ldlUltimo(S.es).map(([nome, t, v]) => [e(nome), C.ddmm(t),
+      P.ldl_max && v > P.ldl_max ? { html: v.toFixed(0), cls: 'ko' } : { html: `<b style="color:#2b9348">${v.toFixed(0)}</b>` },
+      P.ldl_max ? `obiettivo \u2264 ${C.gfmt(P.ldl_max)} mg/dL` : 'senza obiettivo impostato']);
+    corpo.push(`<h2>4. Esami sangue e urine - parametri fuori range (ultimo valore disponibile per parametro) e LDL</h2><p class="testo">Ultimo prelievo: ${C.ddmm(ultimo)}</p>` +
       T([{ t: 'Parametro', w: '40%' }, { t: 'Data' }, { t: 'Valore', cls: 'num' }, { t: 'Riferimento' }], fr.map(r => [e(r.Parametro.split(' Markers')[0]), C.ddmm(r.t),
-        { html: e(r.Valore), cls: 'ko' }, e(String(r['Valori rif.'] ?? '').split(/\s+/).join(' ').slice(0, 44))]), { vuota: 'nessun parametro fuori range' }),
+        { html: e(r.Valore), cls: 'ko' }, e(String(r['Valori rif.'] ?? '').split(/\s+/).join(' ').slice(0, 44))]).concat(righeLdl), { vuota: 'nessun parametro fuori range' }),
       '<h3>4b. Esami chiave - ultimi 4 valori (dal più recente)</h3>' +
-      T([{ t: 'Parametro', w: '28%' }, { t: 'Ultimo' }, { t: 'Precedente' }, { t: 'Precedente' }, { t: 'Precedente' }], ek.map(r => [0, 1, 2, 3, 4].map(i => e(r[i] ?? '')))));
+      T([{ t: 'Parametro', w: '28%' }, { t: 'Ultimo' }, { t: 'Precedente' }, { t: 'Precedente' }, { t: 'Precedente' }], ek.map(r => [0, 1, 2, 3, 4].map(i => e(r[i] ?? '')))), sezioneLdl(P));
   }
-  // 4c. eventi e note
+  // 4d. eventi e note
   const note = g4.filter(r => String(r.Note ?? '').trim()).sort((a, b) => b.t - a.t);
-  corpo.push('<h3>4c. Eventi registrati e note giornaliere degli ultimi 4 mesi</h3><p class="testo">' +
+  corpo.push('<h3>4d. Eventi registrati e note giornaliere degli ultimi 4 mesi</h3><p class="testo">' +
     (S.ev.length ? S.ev.slice().sort((a, b) => b.t - a.t).slice(0, 6).map(r => `${C.ddmm(r.t)}&nbsp; ${e(r.Tipo)}: ${e(r.Descrizione)}`).join('<br>') : 'Nessun evento registrato') +
     '</p><p class="testo"><b>Note giornaliere</b><br>' + (note.length ? note.slice(0, 15).map(r => `${C.ddmm(r.t)}: ${e(r.Note)}`).join('<br>') : 'Nessuna nota negli ultimi 4 mesi') + '</p>');
-  // 4d. diario
+  // 4e. diario
   const col = { Stabile: '#2b9348', 'Da osservare': '#bf8000', Attenzione: '#d62828' };
-  corpo.push(`<h3>4d. Diario dello stato - ultimi 8 periodi di ${C.gfmt(P.dia_durata)} giorni (confronto con i ${C.gfmt(P.dia_base)} giorni precedenti)</h3>` +
+  corpo.push(`<h3>4e. Diario dello stato - ultimi 8 periodi di ${C.gfmt(P.dia_durata)} giorni (confronto con i ${C.gfmt(P.dia_base)} giorni precedenti)</h3>` +
     T([{ t: 'Dal', w: '10%' }, { t: 'Al', w: '10%' }, { t: 'Stato', w: '13%' }, { t: 'Sintesi e fatti del periodo' }], S.diario.slice(-8).reverse().map(r => {
       const fatti = r['Terapia ed eventi']; return [C.ddmm(r.Dal, 2), C.ddmm(r.Al, 2), `<b style="color:${col[r.Stato] || '#5a5a5a'}">${r.Stato}</b>`, e(r.Sintesi) + (fatti ? `&nbsp; [${e(fatti)}]` : '')]; })));
   // 5. note per il medico
