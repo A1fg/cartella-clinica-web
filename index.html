@@ -119,7 +119,7 @@ ul.auto li { margin: 4px 0; } ul.auto li.annullato { color: #888; text-decoratio
 </head>
 <body>
 <header>
-  <h1>Cartella clinica <span>versione HTML parallela · aggiornata il 19/12/2026 22:37</span></h1>
+  <h1>Cartella clinica <span>versione HTML parallela · aggiornata il 19/12/2026 22:58</span></h1>
   <div id="barra" class="riga" hidden><span id="file"></span>
     <button id="bSalva" class="avviso" hidden title="Ultima modifica non salvata: riprova">Salva ora</button>
     <button id="bReport" class="prim">Report medico</button>
@@ -937,13 +937,21 @@ function rigaGiornaliera(v){
 }
 
 /* ---------- funzionalità cardiaca e renale dal 2021 (analisi.serie_funzionalita / riepilogo_funzionalita) ---------- */
-const FUNZIONALITA = [   // [parametro nel database, nome nel report, unità, decimali]
-  ['BNP', 'BNP', 'pg/mL', 0], ['FE ventricolo sinistro', 'Frazione di eiezione (FE)', '%', 1],
-  ['Creatinina', 'Creatinina', 'mg/dL', 2], ['Urea (azotemia)', 'Azotemia (urea)', 'mg/dL', 0]];
+const FUNZIONALITA = [   // [parametro nel database, nome nel report, unità, decimali, gruppo]
+  ['BNP', 'BNP', 'pg/mL', 0, 'Cuore'], ['FE ventricolo sinistro', 'Frazione di eiezione (FE)', '%', 1, 'Cuore'],
+  ['PAPs (pressione polmonare)', 'PAPs (pressione polmonare)', 'mmHg', 0, 'Cuore'],
+  ['eGFR', 'eGFR', 'mL/min/1,73m²', 0, 'Reni'], ['Creatinina', 'Creatinina', 'mg/dL', 2, 'Reni'],
+  ['Urea (azotemia)', 'Azotemia (urea)', 'mg/dL', 0, 'Reni'], ['Potassio', 'Potassio', 'mEq/L', 2, 'Reni'],
+  ['Sodio', 'Sodio', 'mEq/L', 0, 'Reni'], ['Emoglobina', 'Emoglobina', 'g/dL', 1, 'Reni'],
+  ['Acido urico', 'Acido urico', 'mg/dL', 1, 'Reni'], ['Calcio', 'Calcio', 'mg/dL', 1, 'Reni'],
+  ['Fosforo', 'Fosforo', 'mg/dL', 1, 'Reni'], ['Paratormone (PTH)', 'PTH', 'pg/mL', 0, 'Reni']];
 const DAL_FUNZIONALITA = '2021-01-01';
 /** numero con al massimo dec decimali, almeno uno se dec > 0 ('2,0', '2,23', '648') */
 function fmtDec(v, dec){
-  let t = arrotonda(v, dec).toFixed(dec);
+  // come il formato di Python: arrotondamento sul valore decimale esatto, metà esatte al pari
+  const fr = (Math.abs(v).toFixed(20).split('.')[1] || ''), pari = fr[dec] === '5' && /^0*$/.test(fr.slice(dec + 1));
+  const f = 10 ** dec, y = Math.floor(v * f);
+  let t = pari ? ((y % 2 === 0 ? y : y + 1) / f).toFixed(dec) : v.toFixed(dec);
   while (dec > 1 && t.endsWith('0')){ t = t.slice(0, -1); dec--; }
   return t.replace('.', ',');
 }
@@ -953,22 +961,119 @@ function serieFunzionalita(esami, parametro, dal = DAL_FUNZIONALITA){
   return ordinaStabile(esami.filter(r => r.Parametro === parametro && Number.isFinite(r.t) && r.t >= t0 && ok(r['Valore num.'])), (a, b) => a.t - b.t)
     .map(r => { const testo = String(r.Valore), x = (testo.match(/\d+(?:[.,]\d+)?/g) || []).map(v => Number(v.replace(',', '.')));
       const [lo, hi] = x.length >= 2 && testo.includes('-') ? [Math.min(x[0], x[1]), Math.max(x[0], x[1])] : [r['Valore num.'], r['Valore num.']];
-      return { t: r.t, Valore: r['Valore num.'], Testo: testo, Min: lo, Max: hi, Fonte: r['Nome nel referto'] ?? null, 'Rif. max': r['Rif. max'] }; });
+      return { t: r.t, Valore: r['Valore num.'], Testo: testo, Min: lo, Max: hi, Fonte: r['Nome nel referto'] ?? null, 'Rif. min': r['Rif. min'], 'Rif. max': r['Rif. max'] }; });
 }
-/** una riga per parametro: [nome, N, primo, minimo, massimo, media ultimi 12 mesi, ultimo] */
+/** una riga per parametro: [gruppo, nome, N, primo, minimo, massimo, media ultimi 12 mesi, ultimo] */
 function riepilogoFunzionalita(esami, dal = DAL_FUNZIONALITA){
   const out = [];
-  for (const [par, nome, unita, dec] of FUNZIONALITA){
+  for (const [par, nome, unita, dec, gruppo] of FUNZIONALITA){
     const s = serieFunzionalita(esami, par, dal); if (!s.length) continue;
     const fv = r => (par.startsWith('FE') ? r.Testo.replaceAll('.', ',') : fmtDec(r.Valore, dec)) + ` (${ddmm(r.t, 2)})`;
     const iMin = s.reduce((b, r, i) => (r.Valore < s[b].Valore ? i : b), 0), iMax = s.reduce((b, r, i) => (r.Valore > s[b].Valore ? i : b), 0);
     const tU = menoMesi(s[s.length - 1].t, 12), u12 = s.filter(r => r.t > tU).map(r => r.Valore);
-    out.push([`${nome} [${unita}]`, s.length, fv(s[0]), fv(s[iMin]), fv(s[iMax]), fmtDec(u12.reduce((a, b) => a + b, 0) / u12.length, dec), fv(s[s.length - 1])]);
+    out.push([gruppo, `${nome} [${unita}]`, s.length, fv(s[0]), fv(s[iMin]), fv(s[iMax]), fmtDec(u12.reduce((a, b) => a + b, 0) / u12.length, dec), fv(s[s.length - 1])]);
   }
   return out;
 }
 
-return { PARAMETRI_DEFAULT, GIORNO, tGiorno, iso, ddmm, giornoSett, menoMesi, num, media, conta, devStd0, valido, fmtSegno, arrotonda, gfmt, COLONNE_NUM, preparaGiorni, preparaTerapia, preparaEventi, SQL_ESAMI, preparaEsami, finestre, VOCI_VALORI_MEDI, tabellaValoriMedi, calcolaDiario, CHIAVE_ESAMI, esamiFuoriRange, esamiChiave, FARMACI_IPOLIPEMIZZANTI, ldlSampson, ldlFriedewald, serieLdl, cambiIpolipemizzanti, ipolipemizzantiAttuali, ldlUltimo, semafori, medieMensili, obiettivoMensile, rigaGiornaliera, FUNZIONALITA, DAL_FUNZIONALITA, fmtDec, serieFunzionalita, riepilogoFunzionalita };
+/* ---------- farmaci per cuore e reni, misure di casa mensili, peso, esami da aggiornare (analisi.py, 19/12/2026) ---------- */
+const FARMACI_SGLT2 = ['JARDIANCE', 'EMPAGLIFLOZIN', 'FORXIGA', 'DAPAGLIFLOZIN', 'INVOKANA', 'CANAGLIFLOZIN', 'STEGLATRO', 'ERTUGLIFLOZIN'];
+const FARMACI_CARDIO_RENALI = FARMACI_SGLT2.concat(['ENTRESTO', 'SACUBITRIL', 'SARTAN', 'PRIL', 'EPLERENON', 'INSPRA', 'KANRENOL',
+  'CANRENON', 'SPIRONOLATT', 'ALDACTONE', 'LUVION', 'FINERENON', 'KERENDIA', 'LASIX', 'FUROSEMID', 'TORASEMID', 'TORADIUR',
+  'IDROCLOROTIAZID', 'CLORTALIDON', 'METOLAZON', 'METOPROLOL', 'BISOPROLOL', 'CONCOR', 'CARVEDILOL', 'NEBIVOLOL', 'LOBIVON',
+  'SELOZOK', 'LOPRESOR', 'IVABRADIN', 'PROCORALAN', 'DIGOSSIN', 'LANOXIN', 'VERICIGUAT']);
+const contiene = (v, lista) => lista.some(k => v.toUpperCase().includes(k));
+/** cambi dei farmaci per cuore e reni (senza i soli cambi di orario): [{t, Testo, SGLT2}] */
+function cambiCardioRenali(ter){
+  const out = [];
+  for (const r of ordinaStabile(ter.filter(r => r.Tipo !== 'Piano iniziale'), (a, b) => a.t - b.t)){
+    const voci = String(r.Descrizione ?? '').split(';').map(v => v.trim())
+      .filter(v => contiene(v, FARMACI_CARDIO_RENALI) && !v.toLowerCase().startsWith('variazione orario'));
+    if (voci.length) out.push({ t: r.t, Testo: voci.join('; '), SGLT2: voci.some(v => contiene(v, FARMACI_SGLT2)) });
+  }
+  return out;
+}
+/** [t, nome] del primo inizio di una glifozina, altrimenti [null, null] */
+function inizioSglt2(ter){
+  for (const r of cambiCardioRenali(ter).filter(r => r.SGLT2))
+    for (const v of r.Testo.split(';'))
+      if (v.trim().toLowerCase().startsWith('nuovo farmaco') && contiene(v, FARMACI_SGLT2)){
+        const n = v.split(':').slice(1).join(':').trim().split(' ')[0];
+        return [r.t, n.charAt(0).toUpperCase() + n.slice(1).toLowerCase()];
+      }
+  return [null, null];
+}
+/** media di ogni mese (Data = metà mese) di peso, battiti, pressione e diuresi; vale solo con almeno minGiorni misure */
+function medieMensiliCasa(g, dal = DAL_FUNZIONALITA, minGiorni = 7){
+  const t0 = tGiorno(dal), mesi = new Map();
+  for (const r of g){ if (!(r.t >= t0)) continue;
+    const d = new Date(r.t), k = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+    if (!mesi.has(k)) mesi.set(k, { Peso: [], BPM: [], PAS: [], PAD: [], Diuresi: [] });
+    const m = mesi.get(k), di = r['Diuresi [ml]'];
+    m.Peso.push(r['Peso [kg]']); m.BPM.push(r.Media_BPM); m.PAS.push(r['Media sistolica']); m.PAD.push(r['Media diastolica']);
+    m.Diuresi.push(ok(di) && di > 0 ? di : NaN); }
+  const out = [];
+  for (const k of [...mesi.keys()].sort((a, b) => a - b)){ const m = mesi.get(k), o = { t: k + 14 * GIORNO };
+    for (const c of ['Peso', 'BPM', 'PAS', 'PAD', 'Diuresi']) o[c] = conta(m[c]) >= minGiorni ? media(m[c]) : NaN;
+    if (['Peso', 'BPM', 'PAS', 'PAD', 'Diuresi'].some(c => ok(o[c]))) out.push(o); }
+  return out;
+}
+/** aumenti di peso ≥ soglia kg sul minimo dei 'giorni' giorni prima, negli ultimi 'mesi' mesi; episodi entro 7 giorni uniti */
+function aumentiPeso(g, giorni = 3, soglia = 2.0, mesi = 12, fine = null){
+  const m = new Map();
+  for (const r of g) if (ok(r['Peso [kg]']) && Number.isFinite(r.t)) m.set(r.t, r['Peso [kg]']);
+  const p = [...m.entries()].sort((a, b) => a[0] - b[0]); if (!p.length) return [];
+  const tF = fine ?? p[p.length - 1][0], tI = menoMesi(tF, mesi), ep = [];
+  for (const [t, v] of p){ if (!(t > tI && t <= tF)) continue;
+    const prima = p.filter(([u]) => u >= t - giorni * GIORNO && u < t); if (!prima.length) continue;
+    let iMin = 0; prima.forEach(([, w], i) => { if (w < prima[iMin][1]) iMin = i; });
+    const aum = arrotonda(v - prima[iMin][1], 1);
+    if (aum >= soglia){ const r = { t, Peso: v, Aumento: aum, Dal: prima[iMin][0] };
+      if (ep.length && (t - ep[ep.length - 1].t) / GIORNO <= 7){ if (aum > ep[ep.length - 1].Aumento) ep[ep.length - 1] = r; }
+      else ep.push(r); } }
+  return ep;
+}
+const MONITORAGGIO = [['BNP / NT-proBNP', ['BNP', 'NT-proBNP']], ['Ecocardiogramma (FE)', ['FE ventricolo sinistro']],
+  ['Holter ECG', ['Holter: FC media']], ['Creatinina / eGFR', ['eGFR', 'Creatinina']], ['Potassio e sodio', ['Potassio', 'Sodio']],
+  ['Emoglobina', ['Emoglobina']], ['Ferro, ferritina, saturazione transferrina', ['Ferritina', 'Ferro', 'Saturazione della transferrina']],
+  ['Proteinuria (proteine/creatinina urine)', ['Urine: rapporto proteine/creatinina']],
+  ['Albuminuria', ['Urine 24h: albuminuria', 'Urine: rapporto albumina/creatinina']], ['Calcio e fosforo', ['Calcio', 'Fosforo']],
+  ['PTH', ['Paratormone (PTH)']], ['Vitamina D (25-OH)', ['25-OH vitamina D']], ['Magnesio', ['Magnesio']], ['Acido urico', ['Acido urico']],
+  ['Emoglobina glicata (HbA1c)', ['Emoglobina glicata (HbA1c)']], ['TSH', ['TSH']]];
+/** '55.0' -> '55' (numeri interi salvati come decimali) */
+function testoValore(v){ const t = String(v); return t.endsWith('.0') && /^-?\d+$/.test(t.slice(0, -2)) ? t.slice(0, -2) : t; }
+/** per ogni voce di MONITORAGGIO: {Esame, Ultimo (t o null), Valore, Mesi, Vecchio} */
+function esamiDaAggiornare(esami, oggi, mesi = 12){
+  const o = new Date(tGiorno(oggi));
+  return MONITORAGGIO.map(([voce, pars]) => {
+    const es = esami.filter(r => pars.includes(r.Parametro) && Number.isFinite(r.t));
+    if (!es.length) return { Esame: voce, Ultimo: null, Valore: '', Mesi: null, Vecchio: true };
+    const t = Math.max(...es.map(r => r.t)), ult = {};
+    for (const r of es.filter(r => r.t === t)) ult[r.Parametro] = testoValore(r.Valore);
+    const val = pars.filter(p => p in ult).map(p => (pars.length > 1 ? `${p.split(': ').pop()} ${ult[p]}` : ult[p])).join('; ');
+    const d = new Date(t);
+    let n = (o.getUTCFullYear() - d.getUTCFullYear()) * 12 + o.getUTCMonth() - d.getUTCMonth() - (o.getUTCDate() < d.getUTCDate() ? 1 : 0);
+    n = Math.max(n, 0);
+    return { Esame: voce, Ultimo: t, Valore: val, Mesi: n, Vecchio: n >= mesi };
+  });
+}
+/** ultimo Holter: [t, [[voce, valore]]] oppure [null, []] */
+function holterUltimo(esami){
+  const es = esami.filter(r => String(r.Parametro).startsWith('Holter:') && Number.isFinite(r.t)); if (!es.length) return [null, []];
+  const t = Math.max(...es.map(r => r.t));
+  return [t, es.filter(r => r.t === t).map(r => [r.Parametro.split(': ').slice(1).join(': '), testoValore(r.Valore)])];
+}
+const mmaa = (t, anno4 = true) => { const d = new Date(t); return String(d.getUTCMonth() + 1).padStart(2, '0') + '/' + (anno4 ? d.getUTCFullYear() : String(d.getUTCFullYear()).slice(2)); };
+/** riassunto del rapporto proteine/creatinina nelle urine, '' se non c'è */
+function proteinuriaTesto(esami){
+  const es = ordinaStabile(esami.filter(r => r.Parametro === 'Urine: rapporto proteine/creatinina' && Number.isFinite(r.t)), (a, b) => a.t - b.t);
+  if (!es.length) return '';
+  const val = es.map(r => String(r.Valore));
+  const tutti = new Set(val).size === 1 ? `tutti «${val[0]}»` : 'valori: ' + es.map((r, i) => `${val[i]} (${mmaa(r.t, false)})`).join(', ');
+  return `Proteine/creatinina nelle urine: ${val.length} referti dal ${mmaa(es[0].t)} al ${mmaa(es[es.length - 1].t)}, ${tutti}.`;
+}
+
+return { PARAMETRI_DEFAULT, GIORNO, tGiorno, iso, ddmm, giornoSett, menoMesi, num, media, conta, devStd0, valido, fmtSegno, arrotonda, gfmt, COLONNE_NUM, preparaGiorni, preparaTerapia, preparaEventi, SQL_ESAMI, preparaEsami, finestre, VOCI_VALORI_MEDI, tabellaValoriMedi, calcolaDiario, CHIAVE_ESAMI, esamiFuoriRange, esamiChiave, FARMACI_IPOLIPEMIZZANTI, ldlSampson, ldlFriedewald, serieLdl, cambiIpolipemizzanti, ipolipemizzantiAttuali, ldlUltimo, semafori, medieMensili, obiettivoMensile, rigaGiornaliera, FUNZIONALITA, DAL_FUNZIONALITA, fmtDec, serieFunzionalita, riepilogoFunzionalita, FARMACI_SGLT2, FARMACI_CARDIO_RENALI, cambiCardioRenali, inizioSglt2, medieMensiliCasa, aumentiPeso, MONITORAGGIO, testoValore, esamiDaAggiornare, holterUltimo, proteinuriaTesto };
 })();</script>
 <script>/* Dove stanno i dati: due modi con gli stessi metodi.
  *  - ArchivioCartella: la cartella CartellaClinica_Portabile sul PC (Chrome/Edge, File System Access API).
@@ -3628,38 +3733,163 @@ function sezioneLdl(P){
     + `</p><p class="cap">${nota}</p>`;
 }
 
-/** sezione 4d: funzionalità cardiaca (FE, BNP) e renale (creatinina, azotemia) dal 2021, quattro grafici con lo stesso asse dei tempi */
-function sezioneFunzionalita(){
-  const [fe, bnp, cre, urea] = ['FE ventricolo sinistro', 'BNP', 'Creatinina', 'Urea (azotemia)'].map(p => C.serieFunzionalita(S.es, p));
-  const tutte = [fe, bnp, cre, urea].flat(); if (!tutte.length) return '';
-  const e = ReportA4.esc, ts = tutte.map(r => r.t), tMin = Math.min(...ts) - 40 * C.GIORNO, tMax = Math.max(...ts) + 40 * C.GIORNO;
-  const rif = s => { const v = s.map(r => r['Rif. max']).filter(C.valido); return v.length ? v[v.length - 1] : null; };
-  const pannello = (s, { titolo, col, simbolo, yMin = 0, passo, dec = 0, testi, barre, bande = [], soglie = [], obiettivo }) => {
-    if (!s.length) return '';
-    const hi = Math.max(...s.map(r => r.Max), obiettivo || 0) * 1.18, yMax = Math.ceil(hi / passo) * passo;
-    return `<figure class="larga">${svgGrafico({ h: 245, titolo, tMin, tMax, anni: true, passo, yMin, yMax, bande, soglie,
-      obiettivi: obiettivo ? [{ v: obiettivo, col }] : [],
-      serie: [{ t: s.map(r => r.t), y: s.map(r => r.Valore), col, lw: 1.8, simbolo, etichette: 'alterna', dec, testi, barre }] })}</figure>`; };
-  const rc = rif(cre), ru = rif(urea);
-  const grafici = [
-    fe.length ? `<figure class="larga">${svgGrafico({ h: 245, titolo: 'Frazione di eiezione del ventricolo sinistro (%) - linee a 40% e 50%', tMin, tMax, anni: true,
-      passo: 10, yMin: 0, yMax: 70, bande: [[0, 40, '#d62828'], [40, 50, '#e07a00']], soglie: [40, 50],
-      serie: [{ t: fe.map(r => r.t), y: fe.map(r => r.Valore), col: '#1d6fa5', lw: 1.8, simbolo: 's', etichette: 'alterna',
-        testi: fe.map(r => r.Testo.replaceAll('.', ',')), barre: fe.map(r => [r.Min, r.Max]) }] })}</figure>` : '',
-    pannello(bnp, { titolo: 'BNP (pg/mL) - linea: limite di negatività 100', col: '#d62828', simbolo: 'oc', passo: 250, obiettivo: 100 }),
-    pannello(cre, { titolo: 'Creatinina (mg/dL)' + (rc ? ` - linea: limite superiore ${C.gfmt(rc).replace('.', ',')}` : ''), col: '#7b2cbf', simbolo: 'oc', yMin: 1, passo: 0.25, dec: 2, obiettivo: rc }),
-    pannello(urea, { titolo: 'Azotemia / urea (mg/dL)' + (ru ? ` - linea: limite superiore ${C.gfmt(ru)}` : ''), col: '#e07a00', simbolo: 'tri', passo: 25, obiettivo: ru })];
-  const rf = C.riepilogoFunzionalita(S.es);
-  const tab = ReportA4.tabella([{ t: 'Parametro', w: '24%' }, { t: 'N.', cls: 'num' }, { t: 'Primo' }, { t: 'Minimo' }, { t: 'Massimo' }, { t: 'Media 12 mesi', cls: 'num' }, { t: 'Ultimo' }],
-    rf.map(r => r.map((v, i) => (i === 1 || i === 5 ? { html: e(String(v)), cls: 'num' } : e(String(v))))));
-  const listaFe = fe.length ? `<p class="testo"><b>Frazione di eiezione - tutte le misure trovate (esame da cui è presa)</b><br>`
-    + fe.map(r => `${C.ddmm(r.t)}&nbsp;&nbsp; FE ${e(r.Testo.replaceAll('.', ','))}${r.Fonte ? '&nbsp; ' + e(r.Fonte) : ''}`).join('<br>') + '</p>' : '';
-  return `<h3>4d. Funzionalità cardiaca e renale dal ${C.DAL_FUNZIONALITA.slice(0, 4)}: BNP, frazione di eiezione, creatinina, azotemia</h3>${grafici.join('')}
-    <div style="break-inside:avoid"><p class="testo"><b>Riepilogo (valore e data del prelievo o dell'esame)</b></p>${tab}</div>${listaFe}
-    <p class="cap">FE: sotto 40% ridotta, 41-49% lievemente ridotta, da 50% conservata; per i valori scritti come intervallo (es. 40-45%) il punto è il valore medio
-    e la barra verticale l'intervallo. Le FE vengono da ecocardiogrammi, ecoscopie e risonanze con metodi diversi: confrontare con cautela.
-    Creatinina e azotemia: limite superiore di riferimento dell'ultimo referto.</p>`;
+/* ---------- sezione 4d: funzionalità cardiaca e renale dal 2021 (come report_medico._sezione_funzionalita) ---------- */
+const VERDE_4D = '#2b9348', ROSSO_4D = '#d62828';
+function passoBello(lo, hi, n = 5){
+  for (const p of [0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000]) if ((hi - lo) / p <= n) return p;
+  return 1000;
 }
+/** un pannello: stesso asse dei tempi per tutti; asse destro facoltativo; fasce, linee di riferimento, farmaci numerati, glifozina */
+function svgPannello({ w = 860, h = 215, titolo, tMin, tMax, sx = [], dx = [], ySx, yDx, ylabSx = '', ylabDx = '', bande = [], bandeDx = false,
+  linee = [], farmaci = [], sglt2 = null, numeri = false }){
+  const ml = 58, mr = 58, mt = 34, mb = 26, W = w - ml - mr, H = h - mt - mb, e = ReportA4.esc;
+  const auto = ss => { const v = ss.flatMap(s => s.y.concat(s.barre ? s.barre.flat() : [])).filter(Number.isFinite);
+    if (!v.length) return [0, 1]; const lo = Math.min(...v), hi = Math.max(...v), m = (hi - lo || Math.abs(hi) || 1) * 0.08; return [lo - m, hi + m]; };
+  const [a1, b1] = ySx || auto(sx), [a2, b2] = yDx || (dx.length ? auto(dx) : [0, 1]);
+  const X = t => ml + (t - tMin) / ((tMax - tMin) || 1) * W, Y1 = v => mt + (b1 - v) / ((b1 - a1) || 1) * H, Y2 = v => mt + (b2 - v) / ((b2 - a2) || 1) * H;
+  const o = [`<svg viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg" font-family="Arial, Helvetica, sans-serif">`,
+    `<text x="${ml}" y="16" font-size="15" font-weight="700" fill="#222">${e(titolo)}</text>`];
+  for (const [lo, hi, col, testo] of bande){
+    o.push(`<rect x="${ml}" y="${Y1(Math.min(hi, b1))}" width="${W}" height="${Y1(Math.max(lo, a1)) - Y1(Math.min(hi, b1))}" fill="${col}" fill-opacity="0.08"/>`);
+    if (testo) o.push(`<text x="${bandeDx ? ml + W - 4 : ml + 4}" y="${Y1((lo + hi) / 2) + 4}" font-size="11" text-anchor="${bandeDx ? 'end' : 'start'}" fill="${col}">${e(testo)}</text>`);
+  }
+  const p1 = passoBello(a1, b1);
+  for (let v = Math.ceil(a1 / p1 - 1e-9) * p1; v <= b1 + 1e-9; v += p1)
+    o.push(`<line x1="${ml}" x2="${ml + W}" y1="${Y1(v)}" y2="${Y1(v)}" stroke="#ececec" stroke-width="0.8"/>`,
+      `<text x="${ml - 5}" y="${Y1(v) + 4.5}" font-size="12.5" text-anchor="end" fill="${sx[0]?.col || '#444'}">${String(+v.toFixed(2)).replace('.', ',')}</text>`);
+  if (dx.length){ const p2 = passoBello(a2, b2);
+    for (let v = Math.ceil(a2 / p2 - 1e-9) * p2; v <= b2 + 1e-9; v += p2)
+      o.push(`<text x="${ml + W + 5}" y="${Y2(v) + 4.5}" font-size="12.5" fill="${dx[0].col}">${String(+v.toFixed(2)).replace('.', ',')}</text>`); }
+  o.push(`<text transform="translate(14,${mt + H / 2}) rotate(-90)" font-size="12" text-anchor="middle" fill="${sx[0]?.col || '#444'}">${e(ylabSx)}</text>`);
+  if (dx.length) o.push(`<text transform="translate(${w - 8},${mt + H / 2}) rotate(-90)" font-size="12" text-anchor="middle" fill="${dx[0].col}">${e(ylabDx)}</text>`);
+  // anni
+  for (let y = new Date(tMin).getUTCFullYear() + 1; Date.UTC(y, 0, 1) <= tMax; y++){ const x = X(Date.UTC(y, 0, 1));
+    o.push(`<line x1="${x}" x2="${x}" y1="${mt}" y2="${mt + H}" stroke="#dcdcdc" stroke-width="0.8"/>`,
+      `<text x="${x}" y="${mt + H + 18}" font-size="12.5" text-anchor="middle" fill="#444">${y}</text>`); }
+  o.push(`<line x1="${ml}" x2="${ml + W}" y1="${mt + H}" y2="${mt + H}" stroke="#444"/><line x1="${ml}" x2="${ml}" y1="${mt}" y2="${mt + H}" stroke="#444"/>`);
+  if (dx.length) o.push(`<line x1="${ml + W}" x2="${ml + W}" y1="${mt}" y2="${mt + H}" stroke="#444"/>`);
+  // farmaci: grigio tratteggiato, numeri (solo nel primo pannello) su due altezze se vicini
+  let prec = null, liv = 0;
+  farmaci.forEach((f, i) => { if (f.t < tMin || f.t > tMax) return; const x = X(f.t);
+    o.push(`<line x1="${x}" x2="${x}" y1="${mt}" y2="${mt + H}" stroke="#8a8a8a" stroke-width="0.9" stroke-dasharray="3 3" stroke-opacity="0.7"/>`);
+    if (numeri){ liv = prec !== null && (f.t - prec) / C.GIORNO < 45 ? (liv + 1) % 2 : 0; prec = f.t; const yy = mt + 2 + liv * 16, n = String(i + 1);
+      o.push(`<rect x="${x - 4 - 3.2 * n.length}" y="${yy}" width="${8 + 6.4 * n.length}" height="14" rx="2" fill="#fff" stroke="#aaa" stroke-width="0.7"/>`,
+        `<text x="${x}" y="${yy + 11}" font-size="10.5" text-anchor="middle" fill="#555">${n}</text>`); } });
+  if (sglt2 && sglt2[0] !== null){ const x = X(sglt2[0]);
+    o.push(`<line x1="${x}" x2="${x}" y1="${mt}" y2="${mt + H}" stroke="${VERDE_4D}" stroke-width="2.4" stroke-opacity="0.85"/>`);
+    if (numeri) o.push(`<text x="${x + 4}" y="${mt + H - 5}" font-size="12" font-weight="700" fill="${VERDE_4D}">inizio ${e(sglt2[1])}</text>`); }
+  for (const [v, col, testo, asse] of linee){ const Y = asse === 'dx' && dx.length ? Y2 : Y1, y = Y(v);
+    o.push(`<line x1="${ml}" x2="${ml + W}" y1="${y}" y2="${y}" stroke="${col}" stroke-width="1.2" stroke-dasharray="2 3"/>`);
+    if (testo) o.push(`<text x="${asse === 'dx' ? ml + W - 4 : ml + 4}" y="${y - 3}" font-size="11" text-anchor="${asse === 'dx' ? 'end' : 'start'}" fill="${col}">${e(testo)}</text>`); }
+  // serie
+  const leg = [];
+  const disegna = (s, Y) => {
+    if (!s.t.length) return;
+    if (s.barre) s.t.forEach((t, i) => { const [lo, hi] = s.barre[i]; if (!(hi > lo)) return;
+      o.push(`<line x1="${X(t)}" x2="${X(t)}" y1="${Y(lo)}" y2="${Y(hi)}" stroke="${s.col}" stroke-width="1.4"/>`,
+        ...[lo, hi].map(v => `<line x1="${X(t) - 3.5}" x2="${X(t) + 3.5}" y1="${Y(v)}" y2="${Y(v)}" stroke="${s.col}" stroke-width="1.4"/>`)); });
+    if (!s.soloPunti) o.push(`<polyline fill="none" stroke="${s.col}" stroke-width="1.8" ${s.dash ? 'stroke-dasharray="6 4"' : ''} points="${s.t.map((t, i) => `${X(t).toFixed(1)},${Y(s.y[i]).toFixed(1)}`).join(' ')}"/>`);
+    if (s.simbolo) s.t.forEach((t, i) => o.push(simbolo(s, X(t), Y(s.y[i]))));
+    const testo = i => (s.testi ? s.testi[i] : C.fmtDec(s.y[i], s.dec || 0));
+    if (s.etich === 'tutte'){ const iMax = s.y.reduce((b, v, i) => (v > s.y[b] ? i : b), 0); let ult = null, lato = 0;
+      s.t.forEach((t, i) => { if (ult !== null && (t - ult) / C.GIORNO < 25 && i !== iMax && i !== s.t.length - 1) return;
+        o.push(`<text x="${X(t)}" y="${Y(s.y[i]) + (lato % 2 ? 15 : -7)}" font-size="10.5" text-anchor="middle" fill="${s.col}">${e(testo(i))}</text>`); ult = t; lato++; });
+    } else if (s.etich === 'ultima'){ const i = s.t.length - 1;
+      o.push(`<text x="${X(s.t[i]) + 7}" y="${Y(s.y[i]) + 4}" font-size="11.5" font-weight="700" fill="${s.col}">${e(testo(i))}</text>`); }
+    if (s.nome) leg.push(s);
+  };
+  sx.forEach(s => disegna(s, Y1)); dx.forEach(s => disegna(s, Y2));
+  if (leg.length > 1){ let x = ml + W;
+    for (const s of [...leg].reverse()){ const lw = s.nome.length * 6.6 + 30; x -= lw;
+      o.push(`<line x1="${x}" x2="${x + 20}" y1="${12}" y2="${12}" stroke="${s.col}" stroke-width="1.8" ${s.dash ? 'stroke-dasharray="5 3"' : ''}/>`, simbolo(s, x + 10, 12),
+        `<text x="${x + 24}" y="${16}" font-size="11.5" fill="#333">${e(s.nome)}</text>`); } }
+  o.push('</svg>');
+  return o.join('');
+}
+const serie4d = (s, o = {}) => ({ t: s.map(r => r.t), y: s.map(r => r.Valore), ...o });
+
+function sezioneFunzionalita(){
+  const SF = Object.fromEntries(C.FUNZIONALITA.map(([p]) => [p, C.serieFunzionalita(S.es, p)]));
+  if (Object.values(SF).every(s => !s.length)) return '';
+  const e = ReportA4.esc, mens = C.medieMensiliCasa(S.g);
+  const farmaci = C.cambiCardioRenali(S.ter).filter(f => f.t >= C.tGiorno(C.DAL_FUNZIONALITA)), sglt2 = C.inizioSglt2(S.ter);
+  const ts = Object.values(SF).flat().map(r => r.t).concat(mens.map(r => r.t), S.g.length ? [S.g[S.g.length - 1].t] : []);
+  const tMin = Math.min(...ts) - 40 * C.GIORNO, tMax = Math.max(...ts) + 40 * C.GIORNO, base = { tMin, tMax, farmaci, sglt2 };
+  const rif = (s, k) => { const v = s.map(r => r[k]).filter(C.valido); return v.length ? v[v.length - 1] : null; };
+  const hi = (s, m = 0) => Math.max(m, ...s.map(r => r.Valore));
+  const fe = SF['FE ventricolo sinistro'], paps = SF['PAPs (pressione polmonare)'], bnp = SF.BNP;
+  const peso = mens.filter(r => C.valido(r.Peso)).map(r => ({ t: r.t, Valore: r.Peso })), bpm = mens.filter(r => C.valido(r.BPM)).map(r => ({ t: r.t, Valore: r.BPM }));
+  const cuore = [
+    { titolo: 'Frazione di eiezione (%) e pressione polmonare PAPs (mmHg)', ySx: [0, 70], yDx: [0, 70], ylabSx: 'FE %', ylabDx: 'PAPs mmHg', bandeDx: true,
+      bande: [[0, 40, ROSSO_4D, 'FE ridotta'], [40, 50, '#e07a00', 'lievem. ridotta']],
+      sx: fe.length ? [serie4d(fe, { col: '#1d6fa5', simbolo: 's', nome: 'FE %', etich: 'tutte', testi: fe.map(r => r.Testo.replaceAll('.', ',')), barre: fe.map(r => [r.Min, r.Max]) })] : [],
+      dx: paps.length ? [serie4d(paps, { col: '#6a4c93', simbolo: 'oc', nome: 'PAPs mmHg', etich: 'tutte', soloPunti: true })] : [] },
+    { titolo: 'BNP (pg/mL)', ySx: [0, Math.max(250, 250 * Math.ceil(hi(bnp) * 1.15 / 250))], ylabSx: 'pg/mL', linee: [[100, ROSSO_4D, '100', 'sx']],
+      sx: bnp.length ? [serie4d(bnp, { col: ROSSO_4D, simbolo: 'oc', nome: 'BNP', etich: 'tutte' })] : [] },
+    { titolo: 'Misure di casa, media mensile: peso (kg) e battiti (bpm)', ylabSx: 'kg', ylabDx: 'bpm', yDx: [40, 70],
+      sx: peso.length ? [serie4d(peso, { col: '#1d6fa5', simbolo: 'o', nome: 'Peso kg', etich: 'ultima', dec: 1 })] : [],
+      dx: bpm.length ? [serie4d(bpm, { col: '#7b2cbf', simbolo: 'o', nome: 'Battiti bpm', etich: 'ultima', dash: true })] : [] }];
+  const k = SF.Potassio, na = SF.Sodio, hb = SF.Emoglobina, ur = SF['Acido urico'], cre = SF.Creatinina, ure = SF['Urea (azotemia)'], egfr = SF.eGFR;
+  const ca = SF.Calcio, ph = SF.Fosforo, pth = SF['Paratormone (PTH)'];
+  const kmin = rif(k, 'Rif. min'), kmax = rif(k, 'Rif. max'), hbmin = rif(hb, 'Rif. min'), urmax = rif(ur, 'Rif. max'), pthmax = rif(pth, 'Rif. max');
+  const rc = rif(cre, 'Rif. max'), ru = rif(ure, 'Rif. max'), f1 = v => C.fmtDec(v, 1);
+  const reni = [
+    { titolo: 'eGFR (mL/min/1,73m²) e stadi della malattia renale cronica', ySx: [0, Math.max(70, 10 * Math.ceil(hi(egfr) * 1.15 / 10))], ylabSx: 'mL/min',
+      bande: [[45, 60, VERDE_4D, 'G3a'], [30, 45, '#e07a00', 'G3b'], [15, 30, ROSSO_4D, 'G4'], [0, 15, '#6a040f', 'G5']],
+      sx: egfr.length ? [serie4d(egfr, { col: '#2a6f97', simbolo: 'oc', nome: 'eGFR', etich: 'tutte' })] : [] },
+    { titolo: 'Creatinina e azotemia (mg/dL)', ySx: [1, Math.ceil(hi(cre, 1.4) * 1.15 * 4) / 4], yDx: [0, 20 * Math.ceil(hi(ure, 50) * 1.1 / 20)],
+      ylabSx: 'creatinina', ylabDx: 'azotemia', linee: [[rc, '#7b2cbf', 'rif. creatinina', 'sx'], [ru, '#e07a00', 'rif. azotemia', 'dx']].filter(l => l[0]),
+      sx: cre.length ? [serie4d(cre, { col: '#7b2cbf', simbolo: 'oc', nome: 'Creatinina', etich: 'tutte', dec: 2 })] : [],
+      dx: ure.length ? [serie4d(ure, { col: '#e07a00', simbolo: 'tri', nome: 'Azotemia', etich: 'ultima', dash: true })] : [] },
+    { titolo: 'Potassio e sodio (mEq/L)', ySx: [3, 6], yDx: [125, 150], ylabSx: 'potassio', ylabDx: 'sodio',
+      bande: kmin && kmax ? [[kmin, kmax, '#d00000', '']] : [],
+      linee: [[kmax, '#d00000', kmax ? 'K max ' + f1(kmax) : '', 'sx'], [135, '#3a86ff', 'Na 135', 'dx'], [145, '#3a86ff', 'Na 145', 'dx']].filter(l => l[0]),
+      sx: k.length ? [serie4d(k, { col: '#d00000', simbolo: 'oc', nome: 'Potassio', etich: 'ultima', dec: 2 })] : [],
+      dx: na.length ? [serie4d(na, { col: '#3a86ff', simbolo: 's', nome: 'Sodio', etich: 'ultima', dash: true })] : [] },
+    { titolo: 'Emoglobina (g/dL) e acido urico (mg/dL)', ySx: [9, 17], yDx: [3, 10], ylabSx: 'emoglobina', ylabDx: 'acido urico',
+      linee: [[hbmin, '#9d0208', hbmin ? 'Hb min ' + f1(hbmin) : '', 'sx'], [urmax, '#588157', urmax ? 'urico max ' + f1(urmax) : '', 'dx']].filter(l => l[0]),
+      sx: hb.length ? [serie4d(hb, { col: '#9d0208', simbolo: 'oc', nome: 'Emoglobina', etich: 'tutte', dec: 1 })] : [],
+      dx: ur.length ? [serie4d(ur, { col: '#588157', simbolo: 'tri', nome: 'Acido urico', etich: 'ultima', dec: 1, dash: true })] : [] },
+    { titolo: 'Calcio e fosforo (mg/dL), paratormone PTH (pg/mL)', ySx: [0, 13], yDx: [0, 20 * Math.ceil(hi(pth, 100) * 1.2 / 20)], ylabSx: 'mg/dL', ylabDx: 'PTH pg/mL',
+      linee: pthmax ? [[pthmax, '#b5179e', 'PTH max ' + C.gfmt(pthmax), 'dx']] : [],
+      sx: [ca.length ? serie4d(ca, { col: '#495057', simbolo: 'oc', nome: 'Calcio', etich: 'ultima', dec: 1 }) : null,
+        ph.length ? serie4d(ph, { col: '#e5989b', simbolo: 's', nome: 'Fosforo', etich: 'ultima', dec: 1 }) : null].filter(Boolean),
+      dx: pth.length ? [serie4d(pth, { col: '#b5179e', simbolo: 'oc', nome: 'PTH', etich: 'tutte', dash: true })] : [] }];
+  const figura = (titolo, pp) => { pp = pp.filter(p => p.sx.length || (p.dx || []).length); if (!pp.length) return '';
+    return `<p class="testo"><b style="font-size:12pt">${e(titolo)}</b></p>` + pp.map((p, i) => `<figure class="larga">${svgPannello({ ...base, ...p, numeri: i === 0 })}</figure>`).join(''); };
+  const intro = `<p class="testo">${sglt2[0] !== null ? `Linea verde: inizio di ${e(sglt2[1])} (${C.ddmm(sglt2[0])}). ` : ''}Linee grigie numerate: cambi dei farmaci per cuore e reni (elenco dopo i grafici).</p>`;
+  const listaFe = fe.length ? `<p class="testo" style="text-align:left"><b>Frazione di eiezione - tutte le misure trovate (esame da cui è presa)</b><br>`
+    + fe.map(r => `${C.ddmm(r.t)}&nbsp;&nbsp; FE ${e(r.Testo.replaceAll('.', ','))}${r.Fonte ? '&nbsp; ' + e(r.Fonte) : ''}`).join('<br>') + '</p>' : '';
+  const [dh, vh] = C.holterUltimo(S.es);
+  const holter = dh !== null ? `<p class="testo">Holter ECG del ${C.ddmm(dh)}: ${e(vh.map(([t, v]) => `${t} ${v}`).join(', '))}.</p>` : '';
+  // riepilogo per gruppo
+  const rf = C.riepilogoFunzionalita(S.es); let gr = null; const righeRf = [];
+  for (const r of rf){ if (r[0] !== gr){ gr = r[0]; righeRf.push([{ html: `<b style="color:#1f4e79">${e(gr.toUpperCase())}</b>` }, '', '', '', '', '', '']); }
+    righeRf.push(r.slice(1).map((v, i) => (i === 1 || i === 5 ? { html: e(String(v)), cls: 'num' } : e(String(v))))); }
+  const tabRf = ReportA4.tabella([{ t: 'Parametro', w: '25%' }, { t: 'N.', cls: 'num' }, { t: 'Primo' }, { t: 'Minimo' }, { t: 'Massimo' }, { t: 'Media 12 mesi', cls: 'num' }, { t: 'Ultimo' }], righeRf);
+  const altri = [], pt = C.proteinuriaTesto(S.es), ap = C.aumentiPeso(S.g);
+  if (pt) altri.push(e(pt));
+  altri.push(ap.length ? 'Peso (misure di casa), aumenti di 2 kg o più in 3 giorni negli ultimi 12 mesi: '
+    + ap.map(r => `${C.ddmm(r.t, 2)} +${C.fmtDec(r.Aumento, 1)} kg (da ${C.ddmm(r.Dal, 0)})`).join('; ') + '.'
+    : 'Peso (misure di casa): nessun aumento di 2 kg o più in 3 giorni negli ultimi 12 mesi.');
+  const listaF = farmaci.length ? `<p class="testo" style="text-align:left"><b>Cambi dei farmaci per cuore e reni (numeri dei grafici)</b><br>` + farmaci.map((f, i) =>
+    `<span${f.SGLT2 ? ` style="color:${VERDE_4D}"` : ''}>${i + 1}.&nbsp; ${C.ddmm(f.t)}&nbsp;&nbsp; ${e(f.Testo.replace(/\s*\(ORE [^)]*\)/g, '').replaceAll('Variazione dosaggio: ', '').replaceAll(' -> ', ' → '))}</span>`).join('<br>') + '</p>' : '';
+  const ea = C.esamiDaAggiornare(S.es, C.iso(Date.now()));
+  const rosso = (x, v) => (v ? `<span style="color:#be1e1e">${x}</span>` : x);
+  const tabEa = ReportA4.tabella([{ t: 'Esame', w: '32%' }, { t: 'Ultimo' }, { t: 'Valore', w: '44%' }, { t: 'Mesi fa', cls: 'num' }],
+    ea.map(r => [rosso(e(r.Esame), r.Vecchio), rosso(r.Ultimo !== null ? C.ddmm(r.Ultimo) : 'nessun valore', r.Vecchio), rosso(e(r.Valore.slice(0, 60)), r.Vecchio),
+      { html: rosso(r.Mesi === null ? '' : String(r.Mesi), r.Vecchio), cls: 'num' }]));
+  return `<h3>4d. Funzionalità cardiaca e renale dal ${C.DAL_FUNZIONALITA.slice(0, 4)}</h3>${intro}${figura('Cuore', cuore)}${listaFe}${holter}
+    <div style="break-before:page"></div>${figura('Reni, elettroliti, emoglobina, metabolismo minerale', reni)}
+    <div style="break-inside:avoid"><p class="testo"><b>Riepilogo dal ${C.DAL_FUNZIONALITA.slice(0, 4)} (valore e data del prelievo o dell'esame)</b></p>${tabRf}</div>
+    <p class="testo">${altri.join('<br>')}</p>${listaF}
+    <div style="break-inside:avoid"><p class="testo"><b>Ultimo esame in archivio per il controllo di cuore e reni (in rosso: più di 12 mesi fa o mai)</b></p>${tabEa}</div>
+    <p class="cap">FE: sotto 40% ridotta, 41-49% lievemente ridotta, da 50% conservata; per i valori scritti come intervallo (es. 40-45%) il punto è il valore medio
+    e la barra verticale l'intervallo. Le FE vengono da ecocardiogrammi, ecoscopie e risonanze con metodi diversi: confrontare con cautela. eGFR: fasce degli stadi G3a-G5.
+    Linee punteggiate: limiti di riferimento dell'ultimo referto. Peso e battiti: media dei mesi con almeno 7 misure. L'elenco degli esami indica solo da quanto tempo
+    non c'è un valore in archivio: la scelta degli esami da ripetere spetta al medico.</p>`;
+}
+
 
 function reportMedico(){
   const P = S.P, g = S.g, dFine = g[g.length - 1].t, fin = Object.fromEntries(C.finestre(dFine).map(([n, a, b]) => [n, [a, b]]));
